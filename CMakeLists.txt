@@ -19,7 +19,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 # the driver modules beside it without registering the same package twice.
 # The source __init__.py only contains a docstring; retain rosidl's initializer.
 ament_get_python_install_dir(PYTHON_INSTALL_DIR)
-install(DIRECTORY dual_sharpa_wave/
+install(DIRECTORY src/dual_sharpa_wave/
   DESTINATION "${PYTHON_INSTALL_DIR}/${PROJECT_NAME}"
   PATTERN "__init__.py" EXCLUDE
   PATTERN "__pycache__" EXCLUDE
