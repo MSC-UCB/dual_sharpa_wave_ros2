@@ -204,7 +204,7 @@ class SharpaSdkHand(HandInterface):
     def faulted(self):
         return self._faulted
 
-    def set_joint_positions(self, positions: Sequence[float], *, deadline=None):
+    def set_joint_positions(self, positions: Sequence[float], *, deadline=None) -> list[float]:
         if self.read_only:
             raise BackendError('Read-only session rejects all motion commands')
         self._require_started(command=True)

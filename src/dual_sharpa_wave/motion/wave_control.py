@@ -1,102 +1,210 @@
-"""CLI sine/step tools sharing one ROS loop and the same sequence model."""
+"""One sender loop for smooth waves, steps, acceptance checks and the SDK-style example."""
 
 import argparse
-from pathlib import Path
+import json
 import sys
 import time
+from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
 import rclpy
+from ament_index_python.packages import get_package_share_directory
 from rclpy.executors import ExternalShutdownException
 from rclpy.utilities import remove_ros_args
 
-from dual_sharpa_wave.joints import SIDES, load_limits, positive
-from dual_sharpa_wave.motion.profiles import Waveform, WaveSequence, axis_indices
-from dual_sharpa_wave.motion.client import CommandClient
+from dual_sharpa_wave.analysis.motion_check import replay
+from dual_sharpa_wave.analysis.recording import Recording
+from dual_sharpa_wave.analysis.report import plot
+from dual_sharpa_wave.joints import JOINT_COUNT, SIDES, load_limits, positive
+
+from .client import CommandClient
+from .profiles import (
+    SKIP_MOVE_JOINT_INDEX,
+    ExampleSequence,
+    Waveform,
+    WaveSequence,
+    axis_indices,
+)
 
 
 def parser_for(kind):
-    parser = argparse.ArgumentParser(description=f'Paired Sharpa {kind} commands, angles in radians')
-    parser.add_argument('--axes', default='thumb_CMC_FE,index_MCP_FE,middle_MCP_FE',
-                        help='comma-separated joint suffixes, without left_/right_')
-    parser.add_argument('--rate', type=float, default=30.0, help='command publication Hz')
-    parser.add_argument('--cycles', type=int, default=2, help='cycles per axis')
-    parser.add_argument('--repeat', type=int, default=1, help='repeat the entire axis list')
-    parser.add_argument('--gap', type=float, default=0.25, help='minimum hold between axes, seconds')
+    check = kind == 'check'
+    example = kind == 'example'
+    parser = argparse.ArgumentParser(description=f'Sharpa {kind}, angles in radians')
+    parser.add_argument('--side', choices=(*SIDES, 'both'), default='left' if check else 'both')
+    if check:
+        parser.add_argument(
+            '--execute', action='store_true', help='Send motion. Default prints plan only'
+        )
+        parser.add_argument('--replay', help='Existing run directory or legacy index_pip.csv')
+        parser.add_argument('--profile', choices=['cosine', 'sine', 'step'], default='cosine')
+    if not example:
+        parser.add_argument(
+            '--axes', default='index_PIP' if check else 'thumb_CMC_FE,index_MCP_FE,middle_MCP_FE'
+        )
+        parser.add_argument('--repeat', type=int, default=1)
+    parser.add_argument('--rate', type=float, default=100.0 if example or check else 30.0)
+    parser.add_argument('--cycles', type=int, default=3 if example else (1 if check else 2))
+    parser.add_argument('--gap', '--settle-seconds', type=float, default=1.0 if example else 0.25)
     parser.add_argument('--settle-timeout', type=float, default=10.0)
-    parser.add_argument('--tolerance', type=float, default=0.02, help='baseline arrival tolerance, rad')
+    parser.add_argument('--tolerance', type=float, default=0.02)
     parser.add_argument('--state-timeout', type=float, default=1.0)
-    parser.add_argument('--wait-timeout', type=float, default=10.0, help='initial ROS readiness timeout')
-    if kind == 'sine':
-        parser.add_argument('--amplitude', type=float, default=0.1, help='offset amplitude, rad')
-        parser.add_argument('--frequency', type=float, default=0.25, help='sine frequency, Hz')
+    parser.add_argument('--wait-timeout', type=float, default=10.0)
+    if example:
+        parser.add_argument('--range-scale', type=float, default=1.0)
     else:
-        parser.add_argument('--step-size', type=float, default=0.1, help='signed step offset, rad')
+        parser.add_argument('--amplitude', '--step-size', type=float, default=0.05 if check else 0.1)
+    if kind != 'step':
+        parser.add_argument('--frequency', type=float, default=1.0 if example else 0.25)
+    if kind in ('step', 'check'):
         parser.add_argument('--base-seconds', type=float, default=1.0)
         parser.add_argument('--high-seconds', type=float, default=1.0)
     return parser
 
 
+def prepare(kind, opts):
+    for name in ('rate', 'state_timeout', 'wait_timeout', 'tolerance', 'settle_timeout'):
+        positive(getattr(opts, name), name)
+    positive(opts.gap, 'gap', allow_zero=True)
+    if opts.gap >= opts.settle_timeout or opts.cycles < 1 or getattr(opts, 'repeat', 1) < 1:
+        raise ValueError('Require gap < settle timeout and positive cycles and repetitions')
+    profile = getattr(opts, 'profile', kind)
+    frequency = getattr(opts, 'frequency', 0.25)
+    if profile != 'step' and opts.rate < 10 * positive(frequency, 'frequency'):
+        raise ValueError('rate must be at least 10 times frequency')
+    if kind == 'example':
+        positive(opts.range_scale, 'range scale')
+        return [i for i in range(JOINT_COUNT) if i not in SKIP_MOVE_JOINT_INDEX], None
+    wave = Waveform(
+        profile,
+        opts.amplitude,
+        frequency,
+        opts.cycles,
+        getattr(opts, 'base_seconds', 1.0),
+        getattr(opts, 'high_seconds', 1.0),
+    )
+    if profile == 'step' and opts.rate * min(wave.base_seconds, wave.high_seconds) < 2:
+        raise ValueError('each step segment must span two publication periods')
+    return axis_indices(opts.axes), wave
+
+
+def send_sequence(node, recorder, opts, axes, wave):
+    deadline = time.monotonic() + opts.wait_timeout
+    while not (all(node.ready(s) for s in node.sides) and recorder.ready()):
+        rclpy.spin_once(node, timeout_sec=0.01)
+        if time.monotonic() > deadline:
+            node.require_ready()
+            raise TimeoutError('Missing or duplicated driver event topics')
+    if wave is None:
+        seq = ExampleSequence(
+            node.positions,
+            node.limits,
+            opts.frequency,
+            opts.cycles,
+            opts.range_scale,
+            opts.gap,
+            opts.settle_timeout,
+            opts.tolerance,
+        )
+    else:
+        for side in node.sides:
+            settings = node.status[side]['settings']
+            if (
+                wave.kind == 'step'
+                and settings['backend'] == 'sharpa_sdk'
+                and abs(wave.amplitude) > settings['max_step_rad']
+            ):
+                raise ValueError(f'{side}: requested step exceeds driver max_step_rad')
+        seq = WaveSequence(
+            node.positions,
+            node.limits,
+            axes,
+            wave,
+            repeat=opts.repeat,
+            gap=opts.gap,
+            settle_timeout=opts.settle_timeout,
+            tolerance=opts.tolerance,
+            ramp=0.2 / wave.frequency if wave.kind == 'sine' else 0.0,
+        )
+    recorder.start()
+    start = next_tick = time.monotonic()
+    last = None
+    while rclpy.ok():
+        rclpy.spin_once(node, timeout_sec=max(0.0, min(0.01, next_tick - time.monotonic())))
+        node.require_ready()
+        recorder.require_progress()
+        now = time.monotonic()
+        if now < next_tick:
+            continue
+        if last is not None and len(recorder.acks) < len(node.sides):
+            # Require both sides to acknowledge the initial pose before progressing.
+            next_tick = now + 0.001
+            start = now
+            continue
+        if now - next_tick > min(opts.state_timeout, 0.2):
+            raise TimeoutError('Command loop stalled')
+        targets = seq.sample(0.0 if last is None else now - start, node.positions)
+        if targets is None:
+            break
+        last = node.send(targets)
+        for side, q in targets.items():
+            recorder.receive(side, 'target', dict(stamp_ns=last, position=q))
+        next_tick += 1 / opts.rate
+        if next_tick <= now:
+            next_tick = now + 1 / opts.rate
+    if not rclpy.ok():
+        raise ExternalShutdownException()
+    deadline = time.monotonic() + min(0.5, opts.state_timeout)
+    while not all(
+        recorder.acks.get(s) == last and recorder.latest.get(s, 0) >= last for s in node.sides
+    ):
+        if time.monotonic() > deadline or recorder.error:
+            raise RuntimeError(recorder.error or 'Final write or feedback missing')
+        rclpy.spin_once(node, timeout_sec=0.01)
+        node.require_ready()
+
+
 def main(kind, args=None):
-    raw = sys.argv if args is None else [f'{kind}_control.py', *args]
+    raw = sys.argv if args is None else [kind, *args]
     parser = parser_for(kind)
-    options = parser.parse_args(remove_ros_args(raw)[1:])
+    opts = parser.parse_args(remove_ros_args(raw)[1:])
     try:
-        positive(options.rate, 'rate')
-        positive(options.state_timeout, 'state-timeout')
-        positive(options.wait_timeout, 'wait-timeout')
-        axes = axis_indices(options.axes)
-        wave = (Waveform(kind, options.amplitude, options.frequency, options.cycles)
-                if kind == 'sine' else Waveform(
-                    kind, options.step_size, cycles=options.cycles,
-                    base_seconds=options.base_seconds, high_seconds=options.high_seconds))
-        if kind == 'sine' and options.rate < 10 * options.frequency:
-            raise ValueError('rate must be at least 10 times the sine frequency')
-        if kind == 'step' and options.rate * min(wave.base_seconds, wave.high_seconds) < 2:
-            raise ValueError('each step segment must span at least two publication periods')
+        if kind == 'check' and opts.replay:
+            if opts.execute:
+                parser.error('Replay cannot execute motion')
+            summary = replay(Path(opts.replay))
+            print(json.dumps(summary, indent=2))
+            return int(summary['ok'] is False)
+        axes, wave = prepare(kind, opts)
+        if kind == 'check' and not opts.execute:
+            print('Preview only. Check clearance and hardware stop before --execute.', vars(opts))
+            return 0
         limits = load_limits(Path(get_package_share_directory('dual_sharpa_wave')))
-    except (ValueError, OSError) as error:
-        parser.error(str(error))
-    node = None
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    sides = SIDES if opts.side == 'both' else (opts.side,)
+    node = recorder = None
+    code, reason = 1, 'incomplete'
     rclpy.init(args=raw[1:])
     try:
-        node = CommandClient(f'sharpa_{kind}_control', limits, options.state_timeout)
-        deadline = time.monotonic() + options.wait_timeout
-        node.get_logger().info('Waiting for both hands: feedback and command subscribers')
-        while not all(node.ready(s) for s in SIDES):
-            rclpy.spin_once(node, timeout_sec=0.01)
-            if time.monotonic() >= deadline:
-                node.require_ready()
-        sequence = WaveSequence(
-            node.positions, limits, axes, wave, repeat=options.repeat, gap=options.gap,
-            settle_timeout=options.settle_timeout, tolerance=options.tolerance)
-        started = next_tick = time.monotonic()
-        last_index = None
-        while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=max(0.0, min(0.01, next_tick - time.monotonic())))
-            now = time.monotonic()
-            if now < next_tick:
-                continue
-            node.require_ready()
-            targets = sequence.sample(now - started, node.positions)
-            if targets is None:
-                node.get_logger().info('Sequence complete; both hands returned to starting pose')
-                return 0
-            if sequence.index != last_index:
-                node.get_logger().info(f'Testing {sequence.axis_name} ({sequence.index + 1}/{len(sequence.axes)})')
-                last_index = sequence.index
-            node.send(targets)
-            next_tick = now + 1.0 / options.rate
+        node = CommandClient(f'sharpa_{kind}_control', limits, opts.state_timeout, sides=sides)
+        recorder = Recording(node, kind, opts, axes)
+        send_sequence(node, recorder, opts, axes, wave)
+        code, reason = 0, 'sequence completed'
     except (KeyboardInterrupt, ExternalShutdownException):
-        return 0
-    except Exception as error:
-        print(f'{kind} control failed: {error}', file=sys.stderr)
-        return 1
+        code, reason = 130, 'interrupted'
+    except Exception as exc:
+        reason = str(exc)
+        print(f'{kind} failed: {exc}', file=sys.stderr)
     finally:
         if node is not None:
             node.destroy_node()
         rclpy.try_shutdown()
-    return 0
+    if recorder:
+        summary = recorder.finish(code == 0, reason)
+        plot(recorder)
+        if not code and not summary['ok']:
+            return 1
+    return code
 
 
 def sine_main(args=None):

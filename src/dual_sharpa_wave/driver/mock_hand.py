@@ -21,9 +21,10 @@ class MockHand(HandInterface):
         if not self._started:
             raise BackendError('MockHand is not started')
 
-    def set_joint_positions(self, positions: Sequence[float]) -> None:
+    def set_joint_positions(self, positions: Sequence[float], *, deadline=None) -> list[float]:
         self._require_started()
         self._actual = validate_positions(positions)
+        return self._actual.copy()
 
     def get_joint_positions(self) -> list[float]:
         self._require_started()

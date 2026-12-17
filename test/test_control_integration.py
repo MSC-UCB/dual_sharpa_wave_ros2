@@ -1,8 +1,8 @@
 """Run installed waveform scripts against two real mock hand processes over DDS."""
 
 from collections import defaultdict
+import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import time
@@ -24,6 +24,7 @@ from dual_sharpa_wave.qos import hand_qos
 def test_wave_scripts_against_mock(tmp_path, kind):
     domain = 210 + os.getpid() % 20
     env = os.environ.copy()
+    env['SHARPA_RUN_DIR'] = str(tmp_path / 'runs')
     env.update(ROS_DOMAIN_ID=str(domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
                ROS_LOG_DIR=str(tmp_path / 'logs'), PYTHONUNBUFFERED='1')
     guard = tmp_path / 'guard'
@@ -95,6 +96,11 @@ def test_wave_scripts_against_mock(tmp_path, kind):
                          '--gap', '0.1', '--settle-timeout', '3', *options], 'control.log')
         spin_until(lambda: control.poll() is not None)
         assert control.returncode == 0, (tmp_path / 'control.log').read_text()
+        directory, = (tmp_path/'runs').iterdir()
+        assert json.loads((directory/'summary.json').read_text())['ok']
+        assert (directory/'motion.png').stat().st_size > 0
+        from dual_sharpa_wave.analysis.motion_check import replay
+        assert replay(directory)['ok']
         assert launch.poll() is None
         spin_until(lambda: all(states[s] == baseline[s] for s in baseline))
         keyed = {}
@@ -131,3 +137,10 @@ def test_wave_scripts_against_mock(tmp_path, kind):
         executor.shutdown()
         observer.destroy_node()
         ctx.try_shutdown()
+
+
+@pytest.mark.parametrize('command', ['check_motion.py', 'move_to_default_pose.py'])
+def test_installed_motion_preview_without_driver(command):
+    run = subprocess.run(['ros2', 'run', 'dual_sharpa_wave', command, '--side', 'left'],
+                         capture_output=True, text=True, timeout=5, check=True)
+    assert 'Preview only' in run.stdout

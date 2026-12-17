@@ -74,9 +74,12 @@ def test_waits_for_both_hands_then_advances_and_finishes(limits, baseline):
     assert sequence.sample(1.2, away) == baseline
     assert sequence.index == 0
     sequence.sample(1.3, baseline)
+    assert sequence.index == 0
+    sequence.sample(1.41, baseline)
     assert sequence.index == 1
-    assert sequence.sample(1.55, baseline)['left'][5] == pytest.approx(0.12)
-    assert sequence.sample(2.4, baseline) == baseline
+    assert sequence.sample(1.66, baseline)['left'][5] == pytest.approx(0.12)
+    assert sequence.sample(2.42, baseline) == baseline
+    assert sequence.sample(2.44, baseline) == baseline
     assert sequence.sample(2.6, baseline) is None
     assert sequence.done
 

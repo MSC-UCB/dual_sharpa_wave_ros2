@@ -22,8 +22,8 @@ class HandInterface(ABC):
         pass
 
     @abstractmethod
-    def set_joint_positions(self, positions: Sequence[float]) -> None:
-        """Accept a target, without asserting that it has been reached."""
+    def set_joint_positions(self, positions: Sequence[float], *, deadline=None) -> list[float]:
+        """Return the submitted target. Hardware checks the monotonic deadline before writing."""
 
     @abstractmethod
     def get_joint_positions(self) -> list[float]:

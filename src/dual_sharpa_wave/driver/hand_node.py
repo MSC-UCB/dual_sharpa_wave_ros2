@@ -220,10 +220,11 @@ class HandNode(Node):
                         gains=self._backend.mit_settings if self._backend.gains_known else None)
         self._status_pub.publish(String(data=json.dumps(data)))
 
-    def _event(self, stamp, positions, error=''):
+    def _event(self, stamp, positions, error='', requested=None):
         if self._events.get_subscription_count():
             data = dict(stamp_ns=stamp, done_ns=time.monotonic_ns(), error=error,
-                        position=positions, accepted=self.gate.accepted, rejected=self.gate.rejected)
+                        position=positions, requested=requested, done_ros_ns=self.get_clock().now().nanoseconds,
+                        accepted=self.gate.accepted, rejected=self.gate.rejected)
             self._events.publish(String(data=json.dumps(data)))
 
     def _receive_command(self, msg, info):
@@ -231,7 +232,7 @@ class HandNode(Node):
 
     def _on_command(self, msg: JointState, info=None) -> None:
         stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
-        owner = None
+        owner = positions = None
         try:
             if self.settings['read_only']:
                 raise ValueError('Read-only session')
@@ -259,22 +260,21 @@ class HandNode(Node):
                     self._backend.on_command_timeout()
                 self.release_control()
             self.gate.check_stamp(stamp, self.get_clock().now().nanoseconds, owner)
+            deadline = None
             if self.hardware and stamp:
                 # Recheck age after the synchronous feedback read.
-                actual = self._backend.set_joint_positions(
-                    positions, deadline=time.monotonic() + self.gate.max_age
-                    - (self.get_clock().now().nanoseconds - stamp) * 1e-9)
-            else:
-                actual = self._backend.set_joint_positions(positions)
+                age = (self.get_clock().now().nanoseconds - stamp) * 1e-9
+                deadline = time.monotonic() + self.gate.max_age - age
+            actual = self._backend.set_joint_positions(positions, deadline=deadline)
         except Exception as error:
             self.gate.rejected += 1
             self.gate.last_error = str(error)
-            self._event(stamp, None, str(error))
+            self._event(stamp, None, str(error), requested=positions)
             self.publish_status()
             self._warn('command', f'Rejected entire joint command: {error}')
             return
         self.gate.accept(stamp, owner, time.monotonic())
-        self._event(stamp, actual if self.hardware else positions)
+        self._event(stamp, actual, requested=positions)
         self.timed_out = False
 
     def _on_timer(self) -> None:

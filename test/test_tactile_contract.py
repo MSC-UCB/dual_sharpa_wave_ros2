@@ -235,7 +235,7 @@ def test_all_fingers_publish_coherent_messages_over_dds_without_motion(monkeypat
         executor.add_node(observer)
         received = {}
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-        subs = [observer.create_subscription(TactileFrame,
+        _subs = [observer.create_subscription(TactileFrame,
                     f'/sharpa/{side}_hand/tactile/{finger}/frame',
                     lambda msg, finger=finger: received.update({finger: msg}), qos)
                 for finger in FINGERS]

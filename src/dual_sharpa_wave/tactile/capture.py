@@ -138,7 +138,7 @@ def parse_args(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--side', choices=('left', 'right', 'both'), default='right')
     parser.add_argument('--duration', type=float, default=10.0)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--output', type=Path)
     parsed = parser.parse_args(args)
     if not math.isfinite(parsed.duration) or parsed.duration <= 0:
         parser.error('--duration must be finite and positive')
@@ -155,6 +155,9 @@ def main(args=None):
     summaries = {(side, finger): FingerSummary(side, finger)
                  for side in sides for finger in FINGERS}
     # Exclusive creation avoids overwriting an earlier capture.
+    if args.output is None:
+        from dual_sharpa_wave.analysis.recording import run_dir
+        args.output = run_dir('tactile') / 'summary.json'
     with args.output.open('x') as output:
         rclpy.init(args=[])
         node = None

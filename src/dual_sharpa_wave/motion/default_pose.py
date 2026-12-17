@@ -122,11 +122,10 @@ def run(node, args, spin_once, ok):
             continue
         elapsed = now - started
         sample = plan.sample(elapsed)
-        if getattr(node, 'limits', None):
-            # An inward zero trajectory may start just outside the model.
-            # Retain raw measured feedback, but never send the outside part.
-            sample = {s: [min(hi, max(lo, q)) for q, (lo, hi) in zip(row, node.limits[s])]
-                      for s, row in sample.items()}
+        # An inward zero trajectory may start just outside the model.
+        # Retain raw measured feedback, but never send the outside part.
+        sample = {s: [min(hi, max(lo, q)) for q, (lo, hi) in zip(row, node.limits[s])]
+                  for s, row in sample.items()}
         node.send(sample)
         last_sent = now
         next_tick = now + 1 / args.rate

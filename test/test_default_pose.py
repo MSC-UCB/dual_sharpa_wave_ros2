@@ -55,6 +55,7 @@ def test_lifecycle(monkeypatch, mode, side):
         def __init__(self):
             self.positions = {s: [.1] * 22 for s in sides}
             self.feedback_errors = {}
+            self.limits = limits
         def get_logger(self):
             return NS(info=lambda *args: None)
         def count_publishers(self, topic):
@@ -91,8 +92,8 @@ def test_lifecycle(monkeypatch, mode, side):
         assert motion.run(FakeClient(), args, spin, lambda: True) == 0
         assert sent[-1] == targets
         if mode == 'overshoot':
-            assert sent[0][sides[-1]][17] == .26405816452245695
-            assert sent[0][sides[0]][7] == -.002
+            assert sent[0][sides[-1]][17] == limits[sides[-1]][17][1]
+            assert sent[0][sides[0]][7] == 0.
             assert all(a[sides[-1]][17] >= b[sides[-1]][17] for a, b in zip(sent, sent[1:]))
     else:
         expected = (TimeoutError if mode in ('missing', 'stuck') else
