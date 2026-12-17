@@ -17,13 +17,13 @@ It uses the installed `dual_sharpa_wave` package. Source ROS and the workspace f
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source /home/msc-crx/ws_fanuc/install/setup.bash
-cd /home/msc-crx/ws_fanuc/src/dual_sharpa_wave_ros2
+source install/setup.bash
+cd src/dual_sharpa_wave_ros2
 python3 script/move_to_default_pose.py
 ```
 
 The above only prints targets; it creates no ROS node and opens no SDK connection.
-With both hand drivers already running, stop teleop, GUI sending, and other hand
+With both hand drivers already running, close teleop, the GUI and other hand
 command publishers, clear the fingers' path, then execute:
 
 ```bash
@@ -46,15 +46,16 @@ Defaults:
 - Minimum approach duration: 3 seconds, extended to meet target limits of
   10 degrees/s speed and 20 degrees/s² acceleration using quintic interpolation.
 - Wait for both feedback streams and subscribers: up to 15 seconds.
-- Feedback expiry: 0.5 seconds, measured by local receipt time.
+- Feedback expiry: 0.5 seconds by local receipt time and ROS stamp age.
 - Arrival: each hand's 22 joints within 2 degrees of zero continuously for 1 second.
   MIT also requires actual positions within URDF limits plus 5 degrees.
 - Settling timeout after the approach: 15 seconds.
 
 The trajectory starts from original measured positions, including positions
-outside the URDF range. The MIT adapter clips outgoing samples to the URDF range,
+outside the URDF range. The Position client and dedicated MIT recovery clip outgoing samples to the URDF range,
 without changing raw feedback or encoder calibration. Initial clipping can cause
 a target step; the quintic derivative bounds do not cover that step.
+Position rejects the first step if clipping would exceed the driver step cap.
 All positions must still contain 22 finite values. Invalid feedback,
 stale feedback, lost subscribers, a stalled loop,
 or a discovered competing command publisher stop new targets and produce a failure
@@ -64,7 +65,7 @@ positions, not a guarantee of physical motor speed or acceleration.
 
 Successful arrival exits with code 0; errors exit with 1; Ctrl+C exits with 130.
 Exiting does not disable motors or emergency-stop the hands. With the provided
-hardware config (`command_timeout_sec: 0.0`), the driver session remains connected
+Position hardware config (`command_timeout_sec: 0.0`), the driver session remains connected
 and the last command is retained. Other driver timeout settings may stop the SDK
 session after sending ends. This script provides no collision or contact checking.
 
@@ -91,7 +92,6 @@ The action is generated as part of `dual_sharpa_wave`. Build and source the
 workspace before use (see [migration](migration.md) for an existing installation):
 
 ```bash
-cd ~/ws_fanuc
 source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-up-to dual_sharpa_wave
 source install/setup.bash
@@ -105,8 +105,8 @@ criterion is unchanged. In MIT, saved compliant gains do not guarantee the same
 static position accuracy as POSITION mode. Inspect the residual errors before
 changing gains or selecting a tolerance appropriate to the task.
 
-Offline tests, without ROS or hardware:
+From the sourced workspace, test with fake IO and no device access.
 
 ```bash
-env -u PYTHONPATH /home/msc-crx/retargeting_crx/.venv/bin/python -m pytest test/test_default_pose.py -q
+python3 -m pytest src/dual_sharpa_wave_ros2/test/test_default_pose.py -q
 ```
