@@ -45,7 +45,9 @@ class CommandClient(Node):
             if not isinstance(data, dict) or not isinstance(data.get('state'), str):
                 raise ValueError('invalid driver_status')
             prev = self.status.get(side, {})
-            if side in self.sent_stamp and data.get('rejected', 0) != prev.get('rejected', 0):
+            if side in self.sent_stamp and data.get('session') != prev.get('session'):
+                self.refused[side] = 'Driver restarted. Reload current pose.'
+            elif side in self.sent_stamp and data.get('rejected', 0) != prev.get('rejected', 0):
                 self.refused[side] = data.get('last_error') or 'driver rejected command'
             self.status[side] = data
             self.status_at[side] = time.monotonic()
@@ -53,14 +55,16 @@ class CommandClient(Node):
             self.status_at.pop(side, None)
 
     def unavailable_reason(self, side, *, recovery=False):
-        if not self.feedback_ready(side):
-            return self.feedback_errors.get(side, 'feedback missing/stale or subscriber missing')
-        if time.monotonic() - self.status_at.get(side, -float('inf')) > .5:
+        status = self.status.get(side, {})
+        stamp = status.get('stamp_ns')
+        if (time.monotonic() - self.status_at.get(side, -float('inf')) > .5
+                or (stamp is not None and not -.05 <= (self.get_clock().now().nanoseconds - stamp)*1e-9 <= .5)):
             return 'driver status missing/stale'
-        status = self.status[side]
         allowed = ('ready', 'active', 'recovering', 'limit_locked') if recovery else ('ready', 'active')
         if status['state'] not in allowed:
             return status.get('reason') or status['state']
+        if not self.feedback_ready(side):
+            return self.feedback_errors.get(side, 'feedback missing/stale or subscriber missing')
         if not recovery:
             return self.refused.get(side, '')
         return ''
@@ -69,6 +73,9 @@ class CommandClient(Node):
         try:
             if not msg.name:
                 raise ValueError('feedback must include joint names')
+            stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+            if stamp and not -.05 <= (self.get_clock().now().nanoseconds - stamp)*1e-9 <= self.state_timeout:
+                raise ValueError('feedback timestamp stale or in the future')
             self.positions[side] = canonical_positions(msg.name, msg.position, joint_names(side))
             self.received_at[side] = time.monotonic()
             self.feedback_errors.pop(side, None)

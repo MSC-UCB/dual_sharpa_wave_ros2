@@ -65,12 +65,13 @@ class MitGainServer:
         self.service = node.create_service(MitGains, 'mit_gains', self.request)
 
     def request(self, request, response):
+        exclusive = self.node.adjusting
         response.success = True
         try:
             if request.operation in (MitGains.Request.READ, MitGains.Request.APPLY):
                 if self.node.recovering or self.node.motion_active():
                     raise RuntimeError('Stop motion and recovery before adjusting gains')
-                self.node.release_control()
+                exclusive = True
             if request.operation == MitGains.Request.READ:
                 self.transition.read()
             elif request.operation == MitGains.Request.APPLY:
@@ -89,6 +90,8 @@ class MitGainServer:
         except Exception as error:
             response.success = False
             response.message = str(error)
+        if exclusive:
+            self.node.release_control(exclusive=True)
         self.node.publish_status()
         response.kp, response.kd = self.transition.kp, self.transition.kd
         response.remaining_steps = self.transition.remaining
@@ -98,6 +101,7 @@ class MitGainServer:
         # Reset before the synchronous operation: no burst of queued timer ticks.
         self.timer.reset()
         self.transition.step()
+        self.node.release_control(exclusive=True)
         self.node.publish_status()
         if not self.transition.remaining:
             self.timer.cancel()

@@ -300,3 +300,23 @@ def test_tuning_excludes_motion_and_recovery(system):
     node._on_command(JointState(position=[0.] * 22))
     assert system.writes('left')
     assert not server.request(req, MitGains.Response()).success
+
+
+@pytest.mark.parametrize('system', [0.], indirect=True)
+def test_queued_command_from_gain_write_cannot_take_over(system):
+    from dual_sharpa_wave.srv import MitGains
+
+    node = system.nodes['left']
+    server = node._gain_server
+    req = MitGains.Request(operation=MitGains.Request.APPLY, kp=[5.] * 22, kd=[.1] * 22)
+    assert server.request(req, MitGains.Response()).success
+    queued = JointState(position=[0.] * 22)
+    queued.header.stamp = node.get_clock().now().to_msg()
+    while server.transition.remaining:
+        server.step()
+    node._on_command(queued)
+    assert not system.writes('left')
+    assert 'exclusive' in node.gate.last_error
+    queued.header.stamp = node.get_clock().now().to_msg()
+    node._on_command(queued)
+    assert system.writes('left')

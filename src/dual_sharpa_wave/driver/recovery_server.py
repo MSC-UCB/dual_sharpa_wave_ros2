@@ -70,7 +70,7 @@ class RecoveryServer:
                 # Fresh feedback failure retains the SDK fault, but still ends
                 # the action and releases ownership of ordinary commands.
                 message = f'{message}; {error}'
-        self.node.release_control()
+        self.node.release_control(exclusive=True)
         result = RecoverDefault.Result(success=success, message=message)
         if canceled:
             goal.canceled()

@@ -204,7 +204,7 @@ class SharpaSdkHand(HandInterface):
     def faulted(self):
         return self._faulted
 
-    def set_joint_positions(self, positions: Sequence[float]):
+    def set_joint_positions(self, positions: Sequence[float], *, deadline=None):
         if self.read_only:
             raise BackendError('Read-only session rejects all motion commands')
         self._require_started(command=True)
@@ -227,6 +227,8 @@ class SharpaSdkHand(HandInterface):
                 raise ValueError('MIT takeover target too far from feedback; load current pose first')
             target = actual
         credit = self.gate.check_step(target, current, now, self.speeds, self.names)
+        if deadline is not None and time.monotonic() > deadline:
+            raise ValueError('Command expired during SDK read')
         if guard:
             self._write_mit(target)
         else:

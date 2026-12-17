@@ -1,6 +1,6 @@
 """Move selected Sharpa hands once to their 22-joint zero pose.
 
-Source ROS Jazzy and ws_fanuc/install/setup.bash, then run with Python.
+Source ROS Jazzy and the workspace install/setup.bash, then run with Python.
 Without --execute, print the target only (no ROS node or SDK connection).
 Stop other hand command publishers and clear the fingers' path before execution.
 Exiting stops new commands; it does not disable the hardware or emergency-stop it.

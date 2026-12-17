@@ -5,6 +5,7 @@ import json
 import signal
 import sys
 import time
+import uuid
 
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
@@ -51,6 +52,7 @@ class HandNode(Node):
         super().__init__('hand_node', **kwargs)
         self._backend = None
         self._closed = False
+        self._session_id = uuid.uuid4().hex
         self._warnings = {}
         self._gain_server = None
         self._recovery = None
@@ -171,8 +173,10 @@ class HandNode(Node):
     def _last_command(self):
         return self.gate.last_at
 
-    def release_control(self):
+    def release_control(self, *, exclusive=False):
         self.gate.release()
+        if exclusive:
+            self.gate.blocked_until = self.get_clock().now().nanoseconds
         self.timed_out = False
         self._started_at = time.monotonic()
 
@@ -207,7 +211,7 @@ class HandNode(Node):
 
     def publish_status(self):
         state, reason = self.state()
-        data = dict(state=state, reason=reason, settings=self.settings,
+        data = dict(state=state, reason=reason, settings=self.settings, session=self._session_id,
                     stamp_ns=self.get_clock().now().nanoseconds,
                     accepted=self.gate.accepted, rejected=self.gate.rejected,
                     last_stamp=self.gate.last_stamp, last_error=self.gate.last_error)
@@ -255,7 +259,13 @@ class HandNode(Node):
                     self._backend.on_command_timeout()
                 self.release_control()
             self.gate.check_stamp(stamp, self.get_clock().now().nanoseconds, owner)
-            actual = self._backend.set_joint_positions(positions)
+            if self.hardware and stamp:
+                # Recheck age after the synchronous feedback read.
+                actual = self._backend.set_joint_positions(
+                    positions, deadline=time.monotonic() + self.gate.max_age
+                    - (self.get_clock().now().nanoseconds - stamp) * 1e-9)
+            else:
+                actual = self._backend.set_joint_positions(positions)
         except Exception as error:
             self.gate.rejected += 1
             self.gate.last_error = str(error)

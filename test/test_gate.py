@@ -102,3 +102,21 @@ def test_invalid_packet_age_fails_closed(fake_sdk):
     with pytest.raises(BackendError, match='stale'):
         hand.set_joint_positions([0.] * 22)
     assert hand.faulted and not any(c[0]=='write' for c in fake_sdk.calls)
+
+
+def test_command_expires_during_blocking_feedback_read(fake_sdk, monkeypatch):
+    hand = adapter(fake_sdk, 'mit')
+    hand.start()
+    before = time.monotonic()
+    read = fake_sdk.get_states
+
+    def delayed_read():
+        monkeypatch.setattr(time, 'monotonic', lambda: before + .3)
+        return read()
+
+    fake_sdk.get_states = delayed_read
+    with pytest.raises(ValueError, match='expired'):
+        hand.set_joint_positions([0.] * 22, deadline=before + .2)
+    assert hand.gate.last_at is None
+    assert not any(c[0] == 'mit_write' for c in fake_sdk.calls)
+    hand.stop()

@@ -76,6 +76,8 @@ class ControlPanel:
 
     def reload(self, side):
         self.stop(side)
+        self.node.refused.pop(side, None)
+        self.node.sent_stamp.pop(side, None)
         try:
             self.node.require_ready((side,))
             positions = bounded_positions(side, self.node.positions[side], self.node.limits)
@@ -121,8 +123,6 @@ class ControlPanel:
                     self.active[side] = False
                     self.targets.pop(side, None)
                     self.status[side].set(str(self.node.unavailable_reason(side)))
-                    self.node.refused.pop(side, None)
-                    self.node.sent_stamp.pop(side, None)
                 elif side not in self.targets:
                     self.reload(side)
                 self.start_buttons[side].state(['!disabled'] if ready and side in self.targets else ['disabled'])

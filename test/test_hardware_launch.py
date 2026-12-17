@@ -197,3 +197,19 @@ def test_single_wrapper_pins_selection(monkeypatch, prefix):
     assert arguments['read_only'] == 'true'
     assert arguments['mit_kp_ratio'] == '0.7'
     assert arguments['control_mode'] == ''
+
+
+def test_single_and_dual_share_defaults():
+    from launch.actions import DeclareLaunchArgument
+    from launch.utilities import perform_substitutions
+
+    def defaults(module):
+        ctx = LaunchContext()
+        return {e.name: perform_substitutions(ctx, e.default_value)
+                for e in module.generate_launch_description().entities
+                if isinstance(e, DeclareLaunchArgument) and e.name not in ('prefix', 'hands')}
+
+    spec = importlib.util.spec_from_file_location('single_launch', LAUNCH_PATH.with_name('single_sharpa.launch.py'))
+    single = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(single)
+    assert defaults(launch_file) == defaults(single)

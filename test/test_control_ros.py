@@ -111,3 +111,20 @@ def test_missing_status_or_rejection_stops_pair(client):
     client.command_publishers['right'].publish.assert_not_called()
     client.status_at['right'] -= 1
     assert not client.ready('right')
+
+
+def test_late_status_and_feedback_do_not_regain_control(client):
+    client.on_status('left', Mock(data='{"state":"ready","stamp_ns":1}'))
+    assert 'stale' in client.unavailable_reason('left')
+    client.on_status('left', Mock(data='{"state":"ready"}'))
+    msg = JointState(name=list(joint_names('left')), position=[0.] * 22)
+    msg.header.stamp.sec = 1
+    client.on_state('left', msg)
+    assert 'stale' in client.unavailable_reason('left')
+
+
+def test_quick_driver_restart_requires_fresh_takeover(client):
+    client.send({'left': [.02] * 22})
+    client.on_status('left', Mock(data='{"state":"ready","session":"new"}'))
+    with pytest.raises(RuntimeError, match='restarted'):
+        client.send({'left': [.02] * 22})

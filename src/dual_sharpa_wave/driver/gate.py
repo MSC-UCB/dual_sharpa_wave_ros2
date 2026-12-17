@@ -37,6 +37,7 @@ class CommandGate:
         self.max_age = max_age
         self.accepted = self.rejected = 0
         self.last_stamp = 0
+        self.blocked_until = 0
         self.last_error = ''
         self.release()
 
@@ -48,6 +49,8 @@ class CommandGate:
         if stamp:
             if not -0.05 <= (now - stamp) * 1e-9 <= self.max_age:
                 raise ValueError('Command timestamp stale or in the future')
+            if stamp <= self.blocked_until:
+                raise ValueError('Command predates end of exclusive operation')
             if stamp <= self.last_stamp:
                 raise ValueError('Duplicate or out-of-order command')
         if self.owner is not None and self.owner != owner:
