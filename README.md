@@ -77,6 +77,10 @@ The SDK still opens ports, synchronizes clocks and can refresh the tactile board
 distributed-force setting. The checker itself only subscribes. See the
 [hardware guide and frequency measurements](docs/hardware.md).
 
+For [CUDA SDK 5.2.0 and experimental 180 Hz tactile](docs/hardware.md#cuda-tactile-experiment),
+use a separate driver shell. Firmware 3.0.10 still needs the system SDK 5.0.10
+for writable operation here. Restore the 30 Hz board settings after each experiment.
+
 ## First physical motion
 
 **Writable startup configures control and can enable motors.** Stop the read-only

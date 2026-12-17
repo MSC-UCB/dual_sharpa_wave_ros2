@@ -5,6 +5,7 @@ import json
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 import rclpy
 from rclpy.node import Node
@@ -17,6 +18,33 @@ from dual_sharpa_wave.msg import TactileFrame
 from dual_sharpa_wave.tactile.cache import FINGERS
 
 from .recording import run_dir, write_json
+
+
+class TactileReceipt(NamedTuple):
+    arrival: float
+    session: str
+    sequence: int
+    callback_ns: int
+    overwritten: int
+    duplicates: int
+    valid_force: bool
+
+
+def tactile_metrics(receipts):
+    first, last = receipts[0], receipts[-1]
+    span = last.arrival - first.arrival
+    callback_span = (last.callback_ns - first.callback_ns) * 1e-9
+    same_session = all(r.session == first.session for r in receipts)
+    return dict(
+        received_hz=(len(receipts) - 1) / span if span > 0 else 0.0,
+        longest_gap_ms=max((b.arrival - a.arrival for a, b in zip(receipts, receipts[1:])),
+                           default=0.0) * 1000,
+        callback_hz=((last.sequence - first.sequence) / callback_span
+                     if same_session and callback_span > 0 else None),
+        overwritten=last.overwritten - first.overwritten if same_session else None,
+        duplicates=last.duplicates - first.duplicates if same_session else None,
+        invalid_force_frames=sum(not r.valid_force for r in receipts),
+    )
 
 
 def summarize(side, times, states, fingers, publishers, start, now):
@@ -56,10 +84,17 @@ def summarize(side, times, states, fingers, publishers, start, now):
         issues.append('driver restarted during check')
     if new_rate <= 0:
         issues.append('no fresh SDK packets')
+    tactile = {f: tactile_metrics(v) for f, v in fingers.items() if v}
     if cfg.get('tactile_enabled'):
         for finger in FINGERS:
-            if not fingers.get(finger) or now - fingers[finger][-1] > 0.5:
+            if not fingers.get(finger) or now - fingers[finger][-1].arrival > 0.5:
                 issues.append(f'{finger} tactile missing or stale')
+            elif cfg.get('tactile_cuda_180'):
+                metrics = tactile[finger]
+                if min(metrics['received_hz'], metrics['callback_hz'] or 0) < 0.9 * 180:
+                    issues.append(f'{finger} tactile below 90% of 180 Hz or invalid session')
+                if metrics['invalid_force_frames']:
+                    issues.append(f'{finger} missing or invalid F6 or distributed force')
     import numpy as np
 
     percentiles = (
@@ -77,6 +112,7 @@ def summarize(side, times, states, fingers, publishers, start, now):
         duplicate_fraction=duplicates / (samples + duplicates) if samples + duplicates > 0 else None,
         packet_advance_hz=advance / span if span > 0 else None,
         longest_gap_ms=longest * 1000,
+        tactile=tactile,
         tactile_frames={f: len(v) for f, v in fingers.items()},
     )
 
@@ -103,6 +139,15 @@ def main():
         except ValueError as exc:
             errors.append(str(exc))
 
+    def tactile(side, finger, msg):
+        if (msg.side, msg.finger) != (side, finger):
+            errors.append(f'Wrong identity on {side}/{finger}')
+            return
+        data[side][2][finger].append(TactileReceipt(
+            time.monotonic(), msg.session_id, msg.receipt_sequence, msg.receive_monotonic_ns,
+            msg.overwritten_frames, msg.duplicate_callbacks,
+            msg.f6.status == msg.f6.VALID and msg.dist_force.status == msg.dist_force.VALID))
+
     try:
         start = time.monotonic()
         for side in sides:
@@ -120,7 +165,7 @@ def main():
                 node.create_subscription(
                     TactileFrame,
                     prefix + f'tactile/{f}/frame',
-                    lambda m, s=side: data[s][2][m.finger].append(time.monotonic()),
+                    lambda m, s=side, finger=f: tactile(s, finger, m),
                     qos_profile_sensor_data,
                 )
         while time.monotonic() - start < args.duration:
@@ -139,6 +184,9 @@ def main():
                 f'max gap {r["longest_gap_ms"]:.1f} ms',
                 r['issues'] or 'OK',
             )
+            if r['tactile']:
+                rates = [v['received_hz'] for v in r['tactile'].values()]
+                print(f"  Tactile ROS per finger {min(rates):.1f}–{max(rates):.1f} Hz")
         print(path)
         return 0 if ok else 1
     finally:

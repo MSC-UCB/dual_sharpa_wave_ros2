@@ -213,3 +213,21 @@ def test_single_and_dual_share_defaults():
     single = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(single)
     assert defaults(launch_file) == defaults(single)
+
+
+@pytest.mark.parametrize('backend,read_only', [('mock', 'true'), ('sharpa_sdk', 'false'),
+                                              ('sharpa_sdk', 'true')])
+def test_cuda_180_requires_read_only_sdk(monkeypatch, backend, read_only):
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(publish_rate_hz='', tactile_cuda_180='true', read_only=read_only)
+    monkeypatch.setattr(launch_file, 'Node', lambda **kwargs: kwargs)
+    path = LAUNCH_PATH.parents[1] / 'config/dual_sharpa_mit.yaml'
+    if backend != 'sharpa_sdk' or read_only != 'true':
+        with pytest.raises(ValueError, match='read_only'):
+            launch_file._hand_actions(ctx, backend, path)
+        return
+    actions = launch_file._hand_actions(ctx, backend, path)
+    for action in actions:
+        params = action['parameters'][1]
+        assert params['tactile_enabled'] and params['tactile_cuda_180'] and params['read_only']
+        assert params['tactile_publish_rate_hz'] == 180.

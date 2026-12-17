@@ -112,6 +112,63 @@ Observed CONTACT_POINT was missing. F6 units and contact response remain
 unverified. The SDK can refresh distributed-force settings during tactile
 initialization even in read-only mode.
 
+## CUDA tactile experiment
+
+Use **5.0.10.6 for control** on these W01 hands. CUDA SDK 5.2.0.31 reports
+a minimum firmware of 3.2.0, recommends 5.0.10 for our 3.0.10 firmware and
+falls back to legacy time synchronization. The driver rejects writable
+startup for this mismatched pair. The experimental profile always requires
+read-only operation.
+
+The [vendor CUDA package](https://github.com/sharpa-robotics/sharpa-wave-sdk/releases/tag/v5.2.0)
+conflicts with the system SDK. The lab installation uses `dpkg-deb -x` in
+`~/.local/opt/sharpa-wave-sdk-cuda-5.2.0`. The SDK lives under
+`opt/sharpa-wave-sdk` there. Runtime packages were extracted under `deps`.
+The local `packages/SHA256SUMS` covers all seven archives. They include
+NVIDIA CUDA runtime 13.2.86, TensorRT and ONNX parser 10.16.1.11 for CUDA
+13.2, Ubuntu Jammy OpenCV core/imgproc 4.5.4 and TBB 2020.3. Keep these
+libraries local to the driver shell.
+
+After sourcing ROS and this workspace in a clean terminal, stop any previous
+driver and check hand identities. Use the same isolated ROS domain in the
+checker terminal. For one hand add `hands:=left` to both launches and use
+`--side left` for the checker.
+
+```bash
+source ~/.local/opt/sharpa-wave-sdk-cuda-5.2.0/activate.bash
+ros2 launch dual_sharpa_wave dual_sharpa.launch.py backend:=sharpa_sdk read_only:=true tactile_cuda_180:=true
+```
+
+From the checker terminal run `ros2 run dual_sharpa_wave check_hardware.py --side both --duration 10`.
+The JSON lists per-finger receipt rates, callback rates estimated from receipt
+sequence and monotonic time, maximum ROS gaps and cache counters. For the
+180 Hz profile the checker flags rates below 162 Hz (a 90% screening threshold)
+and missing or invalid F6 or distributed force. The two 180 Hz settings are
+the requested sensor rate and the ROS cache drain rate. The joint timer is
+independent.
+
+**Restore board settings even after an interrupted run.** Read-only skips
+joint control writes. The SDK still sets tactile FPS and inference location
+and may refresh distributed force. These settings can persist after disconnect.
+Stop the high-rate launch, then in the same CUDA shell run
+
+```bash
+ros2 launch dual_sharpa_wave dual_sharpa.launch.py backend:=sharpa_sdk read_only:=true tactile_cuda_180:=false
+```
+
+Run the checker again. Verify `status.device.tactile_fps=30` and
+`infer_from_device=true` for both hands before stopping the driver. The CUDA
+adapter explicitly supplies the SDK's board JSON and checks all five channels.
+Disabling tactile skips initialization and cannot restore the board settings.
+Close the CUDA shell to return to the system SDK in a fresh terminal.
+
+On 2026-12-17 a 10 s dual-hand check with host inference received **86.9–95.6 Hz
+per finger** at ROS and 100 Hz joint feedback on each hand. The highest
+tactile gap was 61 ms. The shared AX88179 adapter negotiated 1000 Mb/s
+Ethernet but only 480 Mb/s over USB, with about 350 Mb/s received. Retest
+with a SuperSpeed USB link or native Ethernet before drawing conclusions about
+the hand or GPU limit. No motion was tested with 5.2.0.
+
 ## Read-only frequency measurements
 
 On 2026-12-17 both hands reported firmware 3.0.10 and MIT, SDK build 5.0.10.6.

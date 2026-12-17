@@ -33,6 +33,7 @@ def create_backend(parameters: dict) -> HandInterface:
             parameters['current_coeff'], parameters['interpolation'],
             parameters['sdk_discovery_timeout_sec'],
             read_only=parameters['read_only'], tactile_enabled=parameters['tactile_enabled'],
+            tactile_cuda_180=parameters['tactile_cuda_180'],
             side=parameters['side'], stamp_clock=parameters['_tactile_stamp_clock'],
             control_mode=parameters['control_mode'],
             mit_kp_ratio=parameters['mit_kp_ratio'], mit_kd_ratio=parameters['mit_kd_ratio'],
@@ -65,7 +66,7 @@ class HandNode(Node):
                 'speed_coeff': 0.3, 'current_coeff': 0.6, 'interpolation': True,
                 'sdk_discovery_timeout_sec': 10.0,
                 'read_only': False, 'tactile_enabled': False, 'tactile_publish_rate_hz': 30.0,
-                'control_mode': 'position',
+                'control_mode': 'position', 'tactile_cuda_180': False,
                 'mit_kp_ratio': 0.6, 'mit_kd_ratio': 0.6,
                 'mit_start_tolerance_rad': 0.1,
                 'max_step_rad': 0.1, 'feedback_timeout_sec': 0.1, 'command_max_age_sec': 0.2,
@@ -91,7 +92,11 @@ class HandNode(Node):
                     raise ValueError(f'{key} must be finite and positive')
             if self.settings['command_timeout_sec'] < 0:
                 raise ValueError('command_timeout_sec cannot be negative')
-            if not 0 < self.settings['tactile_publish_rate_hz'] <= 100:
+            if self.settings['tactile_cuda_180']:
+                if (self.settings['backend'] != 'sharpa_sdk'
+                        or self.settings['tactile_publish_rate_hz'] != 180):
+                    raise ValueError('tactile_cuda_180 requires sharpa_sdk and tactile_publish_rate_hz=180')
+            elif not 0 < self.settings['tactile_publish_rate_hz'] <= 100:
                 raise ValueError('tactile_publish_rate_hz must be in (0, 100]')
             if self.settings['control_mode'] not in ('position', 'mit'):
                 raise ValueError('control_mode must be position or mit')
@@ -111,6 +116,10 @@ class HandNode(Node):
             self._backend = create_backend(dict(
                 self.settings,
                 _tactile_stamp_clock=lambda: self.get_clock().now().to_msg()))
+            if self.settings['tactile_cuda_180']:
+                self.get_logger().warning(
+                    '180 Hz changes persistent tactile settings. After stopping, restart read-only '
+                    'with tactile enabled and tactile_cuda_180:=false to restore 30 Hz.')
             self._backend.start()
             self.hardware = self.settings['backend'] == 'sharpa_sdk'
             self.gate = self._backend.gate if self.hardware else CommandGate()

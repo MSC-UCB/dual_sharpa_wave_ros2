@@ -115,8 +115,10 @@ after callback return cannot change a pending record.
 
 ## Delivery and identity policy
 
-Only the newest pending callback per finger is kept. The timer drains pending
-frames once; it never republishes a cached stale frame. Faster SDK callbacks
+The default cache keeps the newest pending callback per finger. The optional
+[CUDA 180 Hz profile](hardware.md#cuda-tactile-experiment) keeps up to four
+callbacks per finger to handle bursts. Each tick drains the retained callbacks
+once in per-finger receipt order. No frames are synthesized. Faster SDK callbacks
 can replace pending samples (`overwritten_frames`), and best-effort DDS can
 also drop samples. There is no guarantee of delivery for every SDK callback.
 

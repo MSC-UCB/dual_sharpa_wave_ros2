@@ -48,6 +48,10 @@ def _hand_actions(context, backend: str, config: Path):
         if read_only not in ('true', 'false'):
             raise ValueError('read_only must be true or false')
         overrides['read_only'] = read_only == 'true'
+        if LaunchConfiguration('tactile_cuda_180', default='false').perform(context) == 'true':
+            if backend != 'sharpa_sdk' or not overrides['read_only']:
+                raise ValueError('tactile_cuda_180 requires backend:=sharpa_sdk and read_only:=true')
+            overrides.update(tactile_enabled=True, tactile_cuda_180=True, tactile_publish_rate_hz=180.0)
         if rate:
             overrides['publish_rate_hz'] = float(rate)
         for name in ('mit_kp_ratio', 'mit_kd_ratio'):
@@ -171,6 +175,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'read_only', default_value='false', choices=['true', 'false'],
             description='Disable motion subscription and SDK control configuration',
+        ),
+        DeclareLaunchArgument(
+            'tactile_cuda_180', default_value='false', choices=['true', 'false'],
+            description='Request 180 Hz host tactile inference with the CUDA SDK in read-only mode',
         ),
         DeclareLaunchArgument(
             'use_rviz',

@@ -47,8 +47,11 @@ class TactilePublisher:
             for block, error in frame.errors.items():
                 self._warn(f'tactile_{frame.channel}_{block}', f'{finger}/{block}: {error}')
             for block, array in frame.blocks.items():
-                self._tactile_publishers[finger, block].publish(to_image(array, frame.stamp))
-            if frame.f6 is not None:
+                publisher = self._tactile_publishers[finger, block]
+                if publisher.get_subscription_count():
+                    publisher.publish(to_image(array, frame.stamp))
+            if frame.f6 is not None and self._f6_publishers[finger].get_subscription_count():
                 self._f6_publishers[finger].publish(Float64MultiArray(data=frame.f6.tolist()))
-            self._frame_publishers[finger].publish(to_frame_message(
-                frame, lambda: self.node.get_clock().now().to_msg()))
+            if self._frame_publishers[finger].get_subscription_count():
+                self._frame_publishers[finger].publish(to_frame_message(
+                    frame, lambda: self.node.get_clock().now().to_msg()))

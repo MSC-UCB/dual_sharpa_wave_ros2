@@ -1,5 +1,6 @@
 """Tactile frame validation/cache and typed ROS Image transport, without SDK imports."""
 
+from collections import defaultdict, deque
 from dataclasses import dataclass
 import math
 import numbers
@@ -103,9 +104,10 @@ class Frame:
 
 
 class TactileCache:
-    """Bounded latest-frame cache. Callbacks only stamp/copy; never publish or draw."""
+    """Bounded per-finger cache. Callbacks only stamp/copy; never publish or draw."""
 
-    def __init__(self, side, stamp_clock=time.time_ns, monotonic_clock=time.monotonic_ns):
+    def __init__(self, side, stamp_clock=time.time_ns, monotonic_clock=time.monotonic_ns,
+                 *, burst=False):
         self.allowed = channels(side)
         self.side = side
         self.stamp_clock = stamp_clock
@@ -113,7 +115,8 @@ class TactileCache:
         self.lock = threading.Lock()
         self.receive_lock = threading.Lock()
         self.session_id = str(uuid.uuid4())
-        self.pending = {}
+        # CUDA inference can deliver several frames together between timer ticks.
+        self.pending = defaultdict(lambda: deque(maxlen=4 if burst else 1))
         self.identities = {}
         self.sequences = {}
         self.overwritten = {}
@@ -213,16 +216,17 @@ class TactileCache:
                         warnings.append('sdk_timestamp_repeated')
                 if id_valid and ts_valid:
                     self.identities[channel] = identity
-                if channel in self.pending:
+                queue = self.pending[channel]
+                if len(queue) == queue.maxlen:
                     self.overwritten[channel] = self.overwritten.get(channel, 0) + 1
-                self.pending[channel] = Frame(
+                queue.append(Frame(
                     channel, stamp_ns, ts, int(frame_id) if id_valid else None,
                     MappingProxyType(blocks), MappingProxyType(errors), f6,
                     self.side, FINGERS[channel % 5], received, self.session_id,
                     sequence, self.overwritten.get(channel, 0),
                     self.duplicates.get(channel, 0), tuple(warnings),
                     MappingProxyType(raw_blocks), id_valid, repr(frame_id),
-                    ts_valid, repr(raw_ts))
+                    ts_valid, repr(raw_ts)))
         except Exception as exc:
             with self.lock:
                 if not self.closed:
@@ -230,8 +234,9 @@ class TactileCache:
 
     def drain(self):
         with self.lock:
-            frames, error = list(self.pending.values()), self.error
-            self.pending, self.error = {}, None
+            frames = [frame for queue in self.pending.values() for frame in queue]
+            self.pending.clear()
+            error, self.error = self.error, None
         return frames, error
 
     def close(self):

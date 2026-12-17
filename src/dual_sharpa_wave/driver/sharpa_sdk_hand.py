@@ -1,4 +1,4 @@
-"""SDK 5.0.10 adapter. The SDK is imported only by start(), never by mock use.
+"""Sharpa Wave adapter. The SDK is imported only by start(), never by mock use.
 
 The injectable sdk_factory returns the same module-shaped API as ``sharpa``.
 See docs/hardware.md for source evidence and unverified device behavior.
@@ -7,6 +7,7 @@ See docs/hardware.md for source evidence and unverified device behavior.
 from collections.abc import Sequence
 import importlib
 import math
+from pathlib import Path
 import time
 
 from dual_sharpa_wave.driver.backend import BackendError, HandInterface
@@ -15,6 +16,7 @@ from dual_sharpa_wave.joints import (
     JOINT_COUNT, bounded_joint_positions, joint_names, load_limits, positive, validate_positions,
 )
 from .gate import CommandGate, SampleTracker
+from .sdk_config import connect_options, sdk_metadata, verify_tactile
 from .mit_settings import canonical_gains, gains_match, read_mit_settings, write_verified_gains
 
 
@@ -24,7 +26,7 @@ def load_sdk():
     except (ImportError, OSError) as error:
         raise BackendError(
             'Cannot load Sharpa SDK. Configure PYTHONPATH=/opt/sharpa-wave-sdk/python '
-            'and LD_LIBRARY_PATH=/opt/sharpa-wave-sdk/lib for the matching Python ABI.'
+            f'and LD_LIBRARY_PATH=/opt/sharpa-wave-sdk/lib for the matching Python ABI. {error}'
         ) from error
 
 
@@ -37,7 +39,7 @@ class SharpaSdkHand(HandInterface):
                  command_timeout_sec=0.5, joint_limits=None,
                  joint_limit_tolerance_deg=5.0, recovery_worsening_deg=0.5,
                  recovery_worsening_sec=0.2, mit_kp_ratio=None, mit_kd_ratio=None,
-                 max_step_rad=.1, feedback_timeout_sec=.1):
+                 max_step_rad=.1, feedback_timeout_sec=.1, tactile_cuda_180=False):
         if not isinstance(serial_number, str) or not serial_number.strip():
             raise ValueError('sharpa_sdk requires an explicit nonempty serial_number')
         for name, value in (('speed_coeff', speed_coeff), ('current_coeff', current_coeff)):
@@ -56,7 +58,6 @@ class SharpaSdkHand(HandInterface):
             raise ValueError('Provide both startup Kp and Kd ratios')
         self._startup_gains = (None if mit_kp_ratio is None
                                else scaled_gains(mit_kp_ratio, mit_kd_ratio))
-        from pathlib import Path
         from ament_index_python.packages import get_package_share_directory
         share = Path(get_package_share_directory('dual_sharpa_wave'))
         self.names = joint_names(side)
@@ -65,10 +66,6 @@ class SharpaSdkHand(HandInterface):
         self.gate = CommandGate(positive(max_step_rad, 'max_step_rad'))
         self.feedback_timeout = positive(feedback_timeout_sec, 'feedback_timeout_sec')
         self.device = {}
-        version = Path('/opt/sharpa-wave-sdk/VERSION')
-        if version.is_file():
-            self.device['sdk_build'] = dict(line.split('=', 1) for line in version.read_text().splitlines()
-                                            if '=' in line).get('BUILD_ID')
         self.sample = {}
         self.gains_known = True
         self._mit_start_tolerance = mit_start_tolerance_rad
@@ -97,6 +94,11 @@ class SharpaSdkHand(HandInterface):
         self.read_only = read_only
         self.side = side
         self._tactile_enabled = tactile_enabled
+        self._cuda_profile = None
+        if tactile_cuda_180:
+            if not read_only or not tactile_enabled:
+                raise ValueError('tactile_cuda_180 requires read_only and tactile_enabled')
+            self._cuda_profile = share / 'config' / 'tactile_cuda_180.json'
         self._stamp_clock = stamp_clock
         self._tactile = None
         if tactile_enabled:
@@ -121,6 +123,8 @@ class SharpaSdkHand(HandInterface):
             return
         try:
             sdk = self._sdk_factory()
+            self.device = sdk_metadata(sdk)
+            options = connect_options(sdk, self.device, self._tactile_enabled, self._cuda_profile)
             self._manager = sdk.SharpaWaveManager.get_instance()
             deadline = self._clock() + self.discovery_timeout_sec
             while self.serial_number not in self._manager.get_all_device_sn():
@@ -129,7 +133,7 @@ class SharpaSdkHand(HandInterface):
                     raise BackendError(f'Discovery timed out for serial {self.serial_number}')
                 self._sleep(min(0.1, remaining))
             self._connection_attempted = True
-            self._hand = self._manager.connect(self.serial_number, skip_tactile=not self._tactile_enabled)
+            self._hand = self._manager.connect(self.serial_number, **options)
             if self._hand is None:
                 raise BackendError(f'connect returned no hand for {self.serial_number}')
             info = self._hand.get_device_info()
@@ -139,6 +143,9 @@ class SharpaSdkHand(HandInterface):
             self.device.update(serial=self.serial_number, side=self.side,
                                firmware=getattr(info, 'firmware_version', None),
                                mode=str(getattr(info, 'control_mode', 'unknown')))
+            if (not self.read_only and str(self.device.get('sdk_build')).startswith('5.2.0.')
+                    and self.device['firmware'] == '3.0.10'):
+                raise BackendError('Firmware 3.0.10 requires SDK 5.0.10 for control. Use read_only with 5.2.0')
             if self.read_only and hasattr(info, 'control_mode') and info.control_mode == sdk.ControlMode.MIT:
                 try:
                     self.mit_settings = read_mit_settings(self._hand)
@@ -152,7 +159,7 @@ class SharpaSdkHand(HandInterface):
                     raise BackendError(f'{self.serial_number}: fingertip tactile is unsupported')
                 # A stopped cache stays closed for late callbacks from the old session.
                 # Each new session gets fresh pending frames and duplicate tracking.
-                self._tactile = TactileCache(self.side, self._stamp_clock)
+                self._tactile = TactileCache(self.side, self._stamp_clock, burst=bool(self._cuda_profile))
                 self._hand.set_tactile_callback(self._tactile.receive)
             if self.control_mode == 'mit' and not self.read_only:
                 self.mit_settings = read_mit_settings(self._hand)
@@ -179,6 +186,9 @@ class SharpaSdkHand(HandInterface):
             self._bool('start', self._hand.start())
             if self._tactile is not None and not self._hand.is_tactile_ready():
                 raise BackendError('Tactile receiver is not ready after start')
+            if 'config' in options:
+                fps = 180 if self._cuda_profile else 30
+                self.device.update(verify_tactile(self._hand, self.side, fps))
             self._started = True
             # Check that real feedback is readable, without issuing a motion command.
             self.get_joint_positions()

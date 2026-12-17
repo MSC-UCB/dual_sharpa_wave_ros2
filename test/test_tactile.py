@@ -76,6 +76,14 @@ def test_f6_cache_and_publication_without_ros_node(side, channel):
     cache.receive(payload)
     subject.publish()
     publisher.publish.assert_called_once()
+    for pub in (subject._tactile_publishers['pinky', 'DIST_FORCE'],
+                subject._frame_publishers['pinky'], publisher):
+        pub.get_subscription_count.return_value = 0
+        pub.publish.reset_mock()
+    cache.receive(frame(channel=channel, ts=3.))
+    subject.publish()
+    subject._frame_publishers['pinky'].publish.assert_not_called()
+    subject._tactile_publishers['pinky', 'DIST_FORCE'].publish.assert_not_called()
 
 
 @pytest.mark.parametrize('value,shape', [([1.] * 5, [1, 1, 6]),
@@ -289,3 +297,91 @@ def test_viewer_fixed_scale_stale_and_missing(tmp_path):
 def test_invalid_heatmap_scale(value):
     with pytest.raises(SystemExit):
         parse_args(['--force-max', value])
+
+
+def test_reject_high_rate_with_legacy_sdk_before_discovery(fake_sdk):
+    hand = SharpaSdkHand('LEFT-SERIAL', .3, .6, True, sdk_factory=lambda: fake_sdk,
+                         read_only=True, tactile_enabled=True, tactile_cuda_180=True)
+    with pytest.raises(BackendError, match='CUDA SDK'):
+        hand.start()
+    assert not fake_sdk.calls
+
+
+@pytest.mark.parametrize('fps,failure', [(30, ''), (180, ''), (180, 'fallback'), (30, 'firmware')])
+def test_cuda_sdk_tactile_profile_and_readback(fake_sdk, tmp_path, fps, failure):
+    import json
+    from pathlib import Path
+    sdk = tactile_sdk(fake_sdk)
+    sdk.__file__ = str(tmp_path / 'python/sharpa/__init__.py')
+    (tmp_path / 'VERSION').write_text('BUILD_ID=5.2.0.31\nINFER_ENGINE=cuda\n')
+    board = dict(fps=30, infer_from_device=True, update_firmware=failure == 'firmware')
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config/tactile.json').write_text(json.dumps(dict(left=board, right=board)))
+    sdk.SharpaWaveConfig = NS
+    sdk.connect = Mock(return_value=sdk)
+    sdk.tactile_summary = lambda: json.dumps(dict(fingers=[
+        dict(channel=c, fps=30 if failure else fps, require_infer=fps == 30) for c in range(5, 10)]))
+    hand = SharpaSdkHand('LEFT-SERIAL', .3, .6, True, sdk_factory=lambda: sdk,
+                         read_only=True, tactile_enabled=True, tactile_cuda_180=fps == 180)
+    if failure:
+        with pytest.raises(BackendError, match='profile'):
+            hand.start()
+        if failure == 'firmware':
+            sdk.connect.assert_not_called()
+        else:
+            assert sdk.calls[-2:] == [('stop',), ('disconnect', 'LEFT-SERIAL')]
+        return
+    hand.start()
+    try:
+        assert hand.device['sdk_build'] == '5.2.0.31'
+        assert hand.device['tactile_fps'] == fps
+        assert hand.device['infer_from_device'] is (fps == 30)
+        config = Path(sdk.connect.call_args.kwargs['config'].tactile_config_file)
+        for side in ('left', 'right'):
+            opts = json.loads(config.read_text())[side]
+            assert opts['fps'] == fps and opts['update_firmware'] is False
+            assert opts['infer_from_device'] is (fps == 30)
+    finally:
+        hand.stop()
+
+
+def test_incompatible_firmware_blocks_control_before_configuration(fake_sdk, tmp_path):
+    fake_sdk.__file__ = str(tmp_path / 'python/sharpa/__init__.py')
+    (tmp_path / 'VERSION').write_text('BUILD_ID=5.2.0.31\nINFER_ENGINE=cuda\n')
+    fake_sdk.get_device_info = lambda: NS(hand_side='left', firmware_version='3.0.10')
+    hand = SharpaSdkHand('LEFT-SERIAL', .3, .6, True, sdk_factory=lambda: fake_sdk)
+    with pytest.raises(BackendError, match='Firmware 3.0.10'):
+        hand.start()
+    assert [c[0] for c in fake_sdk.calls] == ['discover', 'connect', 'stop', 'disconnect']
+
+
+def test_cuda_burst_cache_drops_oldest_per_finger_and_drains_once():
+    cache = TactileCache('left', burst=True)
+    for n in range(1, 7):
+        cache.receive(frame(ts=n))
+    cache.receive(frame(channel=6))
+    frames, error = cache.drain()
+    assert not error
+    assert [(f.channel, f.receipt_sequence) for f in frames] == [
+        (5, 3), (5, 4), (5, 5), (5, 6), (6, 1)]
+    assert frames[-2].overwritten == 2
+    assert frames[-1].overwritten == 0
+    assert cache.drain() == ([], None)
+
+
+def test_mixed_sdk_paths_fail_before_discovery(fake_sdk, tmp_path, monkeypatch):
+    from pathlib import Path
+    fake_sdk.__file__ = str(tmp_path / 'python/sharpa/__init__.py')
+    (tmp_path / 'VERSION').write_text('BUILD_ID=5.2.0.31\nINFER_ENGINE=cuda\n')
+    original = Path.read_text
+
+    def read_text(path):
+        if path == Path('/proc/self/maps'):
+            return '1000-2000 r-xp 00000000 08:01 123 /other/lib/libsharpa-wave-sdk.so'
+        return original(path)
+
+    hand = SharpaSdkHand('LEFT-SERIAL', .3, .6, True, sdk_factory=lambda: fake_sdk, read_only=True)
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    with pytest.raises(BackendError, match='Mixed Sharpa SDKs'):
+        hand.start()
+    assert not fake_sdk.calls
