@@ -6,7 +6,6 @@ See docs/hardware.md for source evidence and unverified device behavior.
 
 from collections.abc import Sequence
 import importlib
-import json
 import math
 import time
 
@@ -16,6 +15,7 @@ from dual_sharpa_wave.joints import (
     JOINT_COUNT, bounded_joint_positions, joint_names, load_limits, positive, validate_positions,
 )
 from .gate import CommandGate, SampleTracker
+from .mit_settings import canonical_gains, gains_match, read_mit_settings, write_verified_gains
 
 
 def load_sdk():
@@ -65,6 +65,10 @@ class SharpaSdkHand(HandInterface):
         self.gate = CommandGate(positive(max_step_rad, 'max_step_rad'))
         self.feedback_timeout = positive(feedback_timeout_sec, 'feedback_timeout_sec')
         self.device = {}
+        version = Path('/opt/sharpa-wave-sdk/VERSION')
+        if version.is_file():
+            self.device['sdk_build'] = dict(line.split('=', 1) for line in version.read_text().splitlines()
+                                            if '=' in line).get('BUILD_ID')
         self.sample = {}
         self.gains_known = True
         self._mit_start_tolerance = mit_start_tolerance_rad
@@ -125,16 +129,21 @@ class SharpaSdkHand(HandInterface):
                     raise BackendError(f'Discovery timed out for serial {self.serial_number}')
                 self._sleep(min(0.1, remaining))
             self._connection_attempted = True
-            self._hand = self._manager.connect(self.serial_number)
+            self._hand = self._manager.connect(self.serial_number, skip_tactile=not self._tactile_enabled)
             if self._hand is None:
                 raise BackendError(f'connect returned no hand for {self.serial_number}')
             info = self._hand.get_device_info()
             expected = sdk.HandSide.LEFT if self.side == 'left' else sdk.HandSide.RIGHT
             if info.hand_side != expected or getattr(info, 'sn', self.serial_number) != self.serial_number:
                 raise BackendError(f'{self.serial_number}: device identity or side does not match {self.side}')
-            self.device = dict(serial=self.serial_number, side=self.side,
+            self.device.update(serial=self.serial_number, side=self.side,
                                firmware=getattr(info, 'firmware_version', None),
                                mode=str(getattr(info, 'control_mode', 'unknown')))
+            if self.read_only and hasattr(info, 'control_mode') and info.control_mode == sdk.ControlMode.MIT:
+                try:
+                    self.mit_settings = read_mit_settings(self._hand)
+                except Exception as error:
+                    self.device['gain_error'] = str(error)
             self.tracker = SampleTracker(self.feedback_timeout)
             self.sample = {}
             if self._tactile_enabled:
@@ -146,12 +155,11 @@ class SharpaSdkHand(HandInterface):
                 self._tactile = TactileCache(self.side, self._stamp_clock)
                 self._hand.set_tactile_callback(self._tactile.receive)
             if self.control_mode == 'mit' and not self.read_only:
-                from dual_sharpa_wave.driver.mit_settings import read_mit_settings
                 self.mit_settings = read_mit_settings(self._hand)
                 if self._startup_gains is not None:
                     if self.mit_settings['torque_source'] != 0:
                         raise BackendError('Startup gain ratio requires current-based MIT')
-                    if not self._gains_match(self._startup_gains, self._canonical_gains(self.mit_settings)):
+                    if not gains_match(self._startup_gains, canonical_gains(self.mit_settings, URDF_TO_SDK_INDEX)):
                         self._write_gain_parameters(*self._startup_gains)
             settings = () if self.read_only else (
                 ('set_control_mode', sdk.ControlMode.MIT if self.control_mode == 'mit'
@@ -248,50 +256,34 @@ class SharpaSdkHand(HandInterface):
         if self.mit_settings['torque_source'] != 0:
             raise BackendError('Gain adjustment currently supports current-based MIT only')
 
-    def _canonical_gains(self, settings):
-        from dual_sharpa_wave.driver.mit_settings import _gain
-        result = []
-        for key in ('mit_kp', 'mit_kd'):
-            value = _gain(settings.get(key), key, (22,))
-            values = value if isinstance(value, list) else [value] * 22
-            result.append([float(values[i]) for i in URDF_TO_SDK_INDEX])
-        return tuple(result)
-
     def read_mit_gains(self):
-        from dual_sharpa_wave.driver.mit_settings import read_mit_settings
         self._require_started()
+        self.gains_known = False
         self.mit_settings = read_mit_settings(self._hand)
         if self.mit_settings['torque_source'] != 0:
             raise BackendError('Gain adjustment currently supports current-based MIT only')
-        return self._canonical_gains(self.mit_settings)
+        result = canonical_gains(self.mit_settings, URDF_TO_SDK_INDEX)
+        self.gains_known = True
+        return result
 
     def write_mit_gains(self, kp, kd):
         from dual_sharpa_wave.mit_gains import gains
         kp, kd = gains(kp), gains(kd)
         self.require_gain_write()
-        return self._write_gain_parameters(kp, kd)
-
-    @staticmethod
-    def _gains_match(wanted, actual):
-        return all(math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-6)
-                   for values, readback in zip(wanted, actual) for a, b in zip(values, readback))
+        self.gains_known = False
+        result = self._write_gain_parameters(kp, kd)
+        self.gains_known = True
+        return result
 
     def _write_gain_parameters(self, kp, kd):
-        """Shared startup/runtime transaction; caller checks mode and write access."""
-        from dual_sharpa_wave.driver.mit_settings import _read
-        payload = {key: [values[i] for i in SDK_TO_URDF_INDEX]
-                   for key, values in (('mit_kp', kp), ('mit_kd', kd))}
-        # Parameter failures stop the gain transition, not the existing driver.
-        self._status('set_parameter', self._hand.set_parameter(json.dumps(payload)))
-        actual = _read(self._hand, ['mit_kp', 'mit_kd'])
-        readback = self._canonical_gains(actual)
-        self.mit_settings.update(actual)
-        if not self._gains_match((kp, kd), readback):
-            raise BackendError('MIT gain readback differs from requested values')
-        return readback
+        result = write_verified_gains(self._hand, kp, kd, SDK_TO_URDF_INDEX, URDF_TO_SDK_INDEX)
+        self.mit_settings.update(result)
+        return canonical_gains(result, URDF_TO_SDK_INDEX)
 
     def begin_recovery(self):
         self._require_started(command=True)
+        if not self.gains_known:
+            raise BackendError('Gain verification required')
         if self.mit_limits is None:
             raise BackendError('Recovery requires writable MIT mode')
         current = self.get_joint_positions()

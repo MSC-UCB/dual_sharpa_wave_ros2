@@ -42,7 +42,7 @@ class FakeSdk:
         self.record('discover')
         return self.devices
 
-    def connect(self, serial):
+    def connect(self, serial, *, skip_tactile=False):
         self.record('connect', serial)
         return self
 

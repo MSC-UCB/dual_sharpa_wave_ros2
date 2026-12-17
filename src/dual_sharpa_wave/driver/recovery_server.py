@@ -32,7 +32,8 @@ class RecoveryServer:
     def _accept(self, request):
         fields = ('minimum_duration_sec', 'max_speed_rad_s', 'max_acceleration_rad_s2',
                   'command_rate_hz', 'tolerance_rad', 'hold_time_sec', 'settle_timeout_sec')
-        if (self.active or not self.backend.available or
+        if (self.active or not self.backend.available or self.node.adjusting or
+                not self.backend.gains_known or self.node.motion_active() or
                 any(not math.isfinite(getattr(request, key)) or getattr(request, key) <= 0
                     for key in fields) or
                 request.command_rate_hz > min(100.0, self.node.settings['publish_rate_hz']) or

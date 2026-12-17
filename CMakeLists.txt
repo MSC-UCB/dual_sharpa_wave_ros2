@@ -28,6 +28,7 @@ install(DIRECTORY src/dual_sharpa_wave/
 
 install(PROGRAMS
   script/hand_node
+  script/check_hardware.py
   script/tactile_viewer.py
   script/capture_tactile_frames.py
   script/gui_control.py

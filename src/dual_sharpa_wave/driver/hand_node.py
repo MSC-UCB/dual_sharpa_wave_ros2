@@ -11,7 +11,7 @@ import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
 from dual_sharpa_wave.driver.backend import HandInterface
@@ -140,32 +140,17 @@ class HandNode(Node):
                 1.0 / self.settings['publish_rate_hz'], self._on_timer,
                 clock=self._steady_clock,
             )
-            self._tactile_publishers = {}
-            self._f6_publishers = {}
-            self._frame_publishers = {}
-            self._tactile_formats = {}
+            self.tactile = None
             if self.settings['tactile_enabled']:
-                from dual_sharpa_wave.tactile.cache import BLOCKS, FINGERS
-                from std_msgs.msg import Float64MultiArray
-                from rclpy.qos import QoSProfile, ReliabilityPolicy
-                qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
-                self._tactile_publishers = {
-                    (finger, block): self.create_publisher(
-                        Image, f'tactile/{finger}/{block.lower()}', qos)
-                    for finger in FINGERS for block in BLOCKS
-                }
-                self._f6_publishers = {
-                    finger: self.create_publisher(Float64MultiArray, f'tactile/{finger}/f6', qos)
-                    for finger in FINGERS
-                }
-                self._frame_publishers = {
-                    finger: self.create_publisher(
-                        tactile_frame_type, f'tactile/{finger}/frame', qos)
-                    for finger in FINGERS
-                }
+                from dual_sharpa_wave.tactile.publisher import TactilePublisher
+                self.tactile = TactilePublisher(self, self._backend, tactile_frame_type, self._warn)
                 self._tactile_timer = self.create_timer(
-                    1.0 / self.settings['tactile_publish_rate_hz'], self._on_tactile_timer,
+                    1.0 / self.settings['tactile_publish_rate_hz'], self.tactile.publish,
                     clock=self._steady_clock)
+            self._status_pub = self.create_publisher(String, 'driver_status', hand_qos())
+            self._events = self.create_publisher(String, 'command_event', 50)
+            self._samples = self.create_publisher(String, 'joint_sample', 50)
+            self._status_timer = self.create_timer(.1, self.publish_status, clock=self._steady_clock)
             self.get_logger().info(
                 f"{self.settings['side']} hand ready: backend={self.settings['backend']}, "
                 f"rate={self.settings['publish_rate_hz']} Hz, 22 joints in radians, "
@@ -190,6 +175,52 @@ class HandNode(Node):
         self.gate.release()
         self.timed_out = False
         self._started_at = time.monotonic()
+
+    @property
+    def adjusting(self):
+        return bool(self._gain_server and self._gain_server.transition.remaining)
+
+    @property
+    def recovering(self):
+        return bool(self._recovery and self._recovery.active)
+
+    def motion_active(self):
+        return self._last_command is not None and time.monotonic() - self._last_command <= (
+            self.settings['command_timeout_sec'] or .5)
+
+    def state(self):
+        if self.hardware and self._backend.faulted:
+            return 'faulted', getattr(self._backend, 'fault_reason', 'SDK fault')
+        if self.settings['read_only']:
+            return 'read_only', 'Motion disabled'
+        if self.adjusting:
+            return 'adjusting', 'Gain transition in progress'
+        if self.hardware and not self._backend.gains_known:
+            return 'unknown_gains', 'Read gains to verify device settings'
+        if self.recovering:
+            return 'recovering', 'Default-pose action owns control'
+        if self.hardware and self._backend.mit_limits:
+            guard = self._backend.mit_limits
+            if guard.state != 'normal':
+                return guard.state, guard.reason
+        return ('active' if self.motion_active() else 'ready'), ''
+
+    def publish_status(self):
+        state, reason = self.state()
+        data = dict(state=state, reason=reason, settings=self.settings,
+                    stamp_ns=self.get_clock().now().nanoseconds,
+                    accepted=self.gate.accepted, rejected=self.gate.rejected,
+                    last_stamp=self.gate.last_stamp, last_error=self.gate.last_error)
+        if self.hardware:
+            data.update(device=self._backend.device, sample=self._backend.sample,
+                        gains=self._backend.mit_settings if self._backend.gains_known else None)
+        self._status_pub.publish(String(data=json.dumps(data)))
+
+    def _event(self, stamp, positions, error=''):
+        if self._events.get_subscription_count():
+            data = dict(stamp_ns=stamp, done_ns=time.monotonic_ns(), error=error,
+                        position=positions, accepted=self.gate.accepted, rejected=self.gate.rejected)
+            self._events.publish(String(data=json.dumps(data)))
 
     def _receive_command(self, msg, info):
         self._on_command(msg, info)
@@ -228,9 +259,12 @@ class HandNode(Node):
         except Exception as error:
             self.gate.rejected += 1
             self.gate.last_error = str(error)
+            self._event(stamp, None, str(error))
+            self.publish_status()
             self._warn('command', f'Rejected entire joint command: {error}')
             return
         self.gate.accept(stamp, owner, time.monotonic())
+        self._event(stamp, actual if self.hardware else positions)
         self.timed_out = False
 
     def _on_timer(self) -> None:
@@ -269,6 +303,10 @@ class HandNode(Node):
         msg.name = list(self.names)
         msg.position = positions
         self._publisher.publish(msg)
+        if self._samples.get_subscription_count():
+            data = dict(stamp_ns=msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec,
+                        position=positions, sample=self._backend.sample if self.hardware else {})
+            self._samples.publish(String(data=json.dumps(data)))
         if self._recovery is not None:
             self._recovery.step(positions, time.monotonic())
             self._publish_control_state()
@@ -280,31 +318,6 @@ class HandNode(Node):
             self._state_publisher.publish(String(data=state))
             self.get_logger().info(f'MIT control state: {state}')
             self._control_state = state
-
-    def _on_tactile_timer(self):
-        from dual_sharpa_wave.tactile.cache import FINGERS, to_image
-        from dual_sharpa_wave.tactile.contract import to_frame_message
-        from std_msgs.msg import Float64MultiArray
-        frames, error = self._backend.take_tactile_frames()
-        if error:
-            self._warn('tactile_receive', f'Tactile receive error: {error}')
-        for frame in frames:
-            finger = FINGERS[frame.channel % 5]
-            signature = tuple((key, value.shape, str(value.dtype))
-                              for key, value in frame.blocks.items())
-            if self._tactile_formats.get(frame.channel) != signature:
-                self._tactile_formats[frame.channel] = signature
-                self.get_logger().info(
-                    f'Tactile ch={frame.channel} {finger} sdk_ts={frame.sdk_ts} '
-                    f'frame_id={frame.frame_id} blocks={signature}')
-            for block, error in frame.errors.items():
-                self._warn(f'tactile_{frame.channel}_{block}', f'{finger}/{block}: {error}')
-            for block, array in frame.blocks.items():
-                self._tactile_publishers[finger, block].publish(to_image(array, frame.stamp))
-            if frame.f6 is not None:
-                self._f6_publishers[finger].publish(Float64MultiArray(data=frame.f6.tolist()))
-            self._frame_publishers[finger].publish(to_frame_message(
-                frame, lambda: self.get_clock().now().to_msg()))
 
     def destroy_node(self):
         if self._closed:

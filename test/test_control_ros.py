@@ -24,6 +24,7 @@ def client(request):
     node.command_publishers = {s: Mock() for s in node.sides}
     for side in node.command_publishers:
         node.command_publishers[side].get_subscription_count.return_value = 1
+        node.on_status(side, Mock(data='{"state":"ready"}'))
         node.on_state(side, JointState(name=list(joint_names(side)), position=[0.02] * 22))
     yield node
     node.destroy_node()
@@ -61,6 +62,8 @@ def test_stale_invalid_feedback_and_missing_subscriber_stop_commands(client, mon
     with pytest.raises(RuntimeError, match='stale'):
         client.send({'left': [0.02] * 22})
     client.on_state('left', JointState(name=list(joint_names('left')), position=[0.02] * 22))
+    assert not client.ready("left")
+    client.on_status("left", Mock(data='{"state":"ready"}'))
     assert client.ready('left')
     client.on_state('left', JointState(position=[0.02] * 22))
     assert not client.ready('left')
@@ -90,3 +93,21 @@ def test_no_model_limits_preserves_targets_but_rejects_malformed_pair(client):
         client.send(targets)
     for publisher in client.command_publishers.values():
         assert publisher.publish.call_count == 1
+
+@pytest.mark.parametrize('state', ['limit_locked', 'recovering', 'adjusting', 'faulted', 'unknown_gains'])
+def test_live_feedback_cannot_override_driver_lock(client, state):
+    import json
+    client.on_status('left', Mock(data=json.dumps(dict(state=state))))
+    assert not client.ready('left')
+    with pytest.raises(RuntimeError, match=state):
+        client.send({'left': [.02] * 22})
+
+
+def test_missing_status_or_rejection_stops_pair(client):
+    client.send({'left': [.02] * 22})
+    client.on_status('left', Mock(data='{"state":"ready","rejected":1,"last_error":"step too large"}'))
+    with pytest.raises(RuntimeError, match='step too large'):
+        client.send({'left': [.02] * 22, 'right': [.02] * 22})
+    client.command_publishers['right'].publish.assert_not_called()
+    client.status_at['right'] -= 1
+    assert not client.ready('right')

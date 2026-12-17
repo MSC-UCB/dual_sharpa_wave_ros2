@@ -14,6 +14,7 @@ from rclpy.parameter import Parameter
 from sensor_msgs.msg import Image, JointState
 
 from dual_sharpa_wave.driver import hand_node
+from dual_sharpa_wave.tactile.publisher import TactilePublisher
 from dual_sharpa_wave.driver.backend import BackendError
 from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
 from dual_sharpa_wave.tactile.cache import TactileCache, from_image, to_image
@@ -54,7 +55,8 @@ def test_f6_cache_and_publication_without_ros_node(side, channel):
     payload['shape'] = {'F6': [1, 1, 6]}
     cache.receive(payload)
     payload['content']['F6'][0] = 99.
-    subject = hand_node.HandNode.__new__(hand_node.HandNode)
+    subject = TactilePublisher.__new__(TactilePublisher)
+    subject.node = subject
     subject._backend = NS(take_tactile_frames=cache.drain)
     subject._tactile_formats = {}
     subject._tactile_publishers = {('pinky', 'DIST_FORCE'): Mock()}
@@ -64,15 +66,15 @@ def test_f6_cache_and_publication_without_ros_node(side, channel):
     subject.get_clock.return_value.now.return_value.to_msg.return_value = Time(sec=8)
     subject.get_logger = Mock(return_value=Mock())
     subject._warn = Mock()
-    hand_node.HandNode._on_tactile_timer(subject)
-    hand_node.HandNode._on_tactile_timer(subject)
+    subject.publish()
+    subject.publish()
     publisher = subject._f6_publishers['pinky']
     publisher.publish.assert_called_once()
     assert list(publisher.publish.call_args.args[0].data) == [3., 4., 0., 1., 2., 3.]
     payload['ts'] = 2.
     del payload['content']['F6']
     cache.receive(payload)
-    hand_node.HandNode._on_tactile_timer(subject)
+    subject.publish()
     publisher.publish.assert_called_once()
 
 
@@ -246,10 +248,10 @@ def test_read_only_ros_node_publishes_new_images_without_motion_subscription(mon
         assert subject.count_subscribers('/sharpa/left_hand/joint_command') == 0
         subject._on_command(JointState(position=[0.] * 22))
         pub = Mock()
-        subject._tactile_publishers['pinky', 'DIST_FORCE'] = pub
+        subject.tactile._tactile_publishers['pinky', 'DIST_FORCE'] = pub
         sdk.callback(frame())
-        subject._on_tactile_timer()
-        subject._on_tactile_timer()
+        subject.tactile.publish()
+        subject.tactile.publish()
         pub.publish.assert_called_once()
         assert pub.publish.call_args.args[0].header.stamp.sec == 5
         assert not any(c[0] == 'write' for c in sdk.calls)

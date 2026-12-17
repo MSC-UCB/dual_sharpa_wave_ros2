@@ -1,4 +1,4 @@
-"""Read and validate saved MIT settings without ever writing device parameters."""
+"""Read MIT settings and verify explicit gain transactions."""
 
 import json
 import math
@@ -68,3 +68,28 @@ def read_mit_settings(hand):
                          (len(FS_JOINT_INDICES), 22) if name.endswith('_fs') else (22,))
              for name in names}
     return {'source_key': key, 'torque_source': source, **gains}
+
+def canonical_gains(settings, mapping):
+    result = []
+    for key in ('mit_kp', 'mit_kd'):
+        value = _gain(settings.get(key), key, (len(mapping),))
+        values = value if isinstance(value, list) else [value] * len(mapping)
+        result.append([float(values[i]) for i in mapping])
+    return tuple(result)
+
+
+def gains_match(wanted, actual):
+    return all(math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-6)
+               for values, readback in zip(wanted, actual) for a, b in zip(values, readback))
+
+
+def write_verified_gains(hand, kp, kd, sdk_order, canonical_order):
+    payload = {key: [values[i] for i in sdk_order]
+               for key, values in (('mit_kp', kp), ('mit_kd', kd))}
+    status = hand.set_parameter(json.dumps(payload))
+    if getattr(status, 'code', None) != 0:
+        raise BackendError(f'set_parameter failed: {getattr(status, "message", status)}')
+    actual = _read(hand, ['mit_kp', 'mit_kd'])
+    if not gains_match((kp,kd), canonical_gains(actual, canonical_order)):
+        raise BackendError('MIT gain readback differs from requested values')
+    return actual

@@ -1,6 +1,8 @@
 """Shared ROS command transport for GUI and waveform tools; no backend imports."""
 
 import time
+import json
+from std_msgs.msg import String
 
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -18,6 +20,10 @@ class CommandClient(Node):
         super().__init__(name, **kwargs)
         self.limits = limits
         self.state_timeout = positive(state_timeout, 'state-timeout')
+        self.status = {}
+        self.status_at = {}
+        self.refused = {}
+        self.sent_stamp = {}
         self.positions = {}
         self.received_at = {}
         self.feedback_errors = {}
@@ -26,9 +32,38 @@ class CommandClient(Node):
         for side in self.sides:
             self.command_publishers[side] = self.create_publisher(
                 JointState, f'/sharpa/{side}_hand/joint_command', hand_qos())
+            self.create_subscription(
+                String, f'/sharpa/{side}_hand/driver_status',
+                lambda msg, side=side: self.on_status(side, msg), hand_qos())
             self.subscriptions_.append(self.create_subscription(
                 JointState, f'/sharpa/{side}_hand/joint_states',
                 lambda msg, side=side: self.on_state(side, msg), hand_qos()))
+
+    def on_status(self, side, msg):
+        try:
+            data = json.loads(msg.data)
+            if not isinstance(data, dict) or not isinstance(data.get('state'), str):
+                raise ValueError('invalid driver_status')
+            prev = self.status.get(side, {})
+            if side in self.sent_stamp and data.get('rejected', 0) != prev.get('rejected', 0):
+                self.refused[side] = data.get('last_error') or 'driver rejected command'
+            self.status[side] = data
+            self.status_at[side] = time.monotonic()
+        except (TypeError, ValueError):
+            self.status_at.pop(side, None)
+
+    def unavailable_reason(self, side, *, recovery=False):
+        if not self.feedback_ready(side):
+            return self.feedback_errors.get(side, 'feedback missing/stale or subscriber missing')
+        if time.monotonic() - self.status_at.get(side, -float('inf')) > .5:
+            return 'driver status missing/stale'
+        status = self.status[side]
+        allowed = ('ready', 'active', 'recovering', 'limit_locked') if recovery else ('ready', 'active')
+        if status['state'] not in allowed:
+            return status.get('reason') or status['state']
+        if not recovery:
+            return self.refused.get(side, '')
+        return ''
 
     def on_state(self, side, msg):
         try:
@@ -41,18 +76,21 @@ class CommandClient(Node):
             self.feedback_errors[side] = str(error)
             self.received_at.pop(side, None)
 
-    def ready(self, side):
+    def feedback_ready(self, side):
         return (
             side in self.received_at
             and time.monotonic() - self.received_at[side] <= self.state_timeout
             and self.command_publishers[side].get_subscription_count() > 0
         )
 
-    def require_ready(self, sides=None):
+    def ready(self, side):
+        return not self.unavailable_reason(side)
+
+    def require_ready(self, sides=None, *, recovery=False):
         sides = self.sides if sides is None else sides
         for side in sides:
-            if not self.ready(side):
-                detail = self.feedback_errors.get(side, 'feedback missing/stale or command subscriber missing')
+            detail = self.unavailable_reason(side, recovery=recovery)
+            if detail:
                 raise RuntimeError(f'{side}: {detail}')
 
     def send(self, targets):
@@ -67,3 +105,5 @@ class CommandClient(Node):
             msg.name = list(joint_names(side))
             msg.position = positions
             self.command_publishers[side].publish(msg)
+            self.sent_stamp[side] = stamp.sec * 10**9 + stamp.nanosec
+        return stamp.sec * 10**9 + stamp.nanosec

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from dual_sharpa_wave.mit_gains import GainTransition, BASE_KP, BASE_KD, scaled_gains
+from dual_sharpa_wave.driver.mit_gain_server import GainTransition
+from dual_sharpa_wave.mit_gains import BASE_KP, BASE_KD, scaled_gains
 from dual_sharpa_wave.driver import sharpa_sdk_hand as sdk_module
 
 

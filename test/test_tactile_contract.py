@@ -245,7 +245,7 @@ def test_all_fingers_publish_coherent_messages_over_dds_without_motion(monkeypat
             ident += 1
             for i in range(5):
                 cache.receive(payload(channel=base+i, ident=ident, ts=float(ident), value=float(ident)))
-            driver._on_tactile_timer()
+            driver.tactile.publish()
             executor.spin_once(timeout_sec=.02)
         assert set(received) == set(FINGERS)
         for finger, msg in received.items():
@@ -270,7 +270,7 @@ def test_disabled_tactile_creates_no_frame_publishers(monkeypatch):
     try:
         driver = hand_node.HandNode(context=ctx,
             parameter_overrides=[Parameter('read_only', value=True)])
-        assert not driver._frame_publishers and not driver._f6_publishers
+        assert driver.tactile is None
     finally:
         if driver is not None:
             driver.destroy_node()

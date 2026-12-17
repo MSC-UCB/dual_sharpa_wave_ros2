@@ -75,3 +75,30 @@ def test_position_positive_timeout_cannot_be_bypassed_before_timer(fake_sdk):
     with pytest.raises(BackendError, match='timeout'):
         hand.set_joint_positions([.15] * 22)
     assert hand.faulted
+
+
+def test_unknown_gains_require_readback(fake_sdk):
+    hand = adapter(fake_sdk, 'mit')
+    hand.start()
+    fake_sdk.fail = 'gain_write_status'
+    with pytest.raises(BackendError):
+        hand.write_mit_gains([1.] * 22, [.1] * 22)
+    with pytest.raises(BackendError, match='Gain'):
+        hand.set_joint_positions([0.] * 22)
+    with pytest.raises(BackendError, match='Gain'):
+        hand.begin_recovery()
+    fake_sdk.fail = None
+    hand.read_mit_gains()
+    hand.set_joint_positions([0.] * 22)
+    hand.stop()
+
+
+def test_invalid_packet_age_fails_closed(fake_sdk):
+    hand = adapter(fake_sdk, 'position')
+    hand.start()
+    old = fake_sdk.get_states()
+    old.host_recv_time_us -= 200_000
+    fake_sdk.get_states = lambda: old
+    with pytest.raises(BackendError, match='stale'):
+        hand.set_joint_positions([0.] * 22)
+    assert hand.faulted and not any(c[0]=='write' for c in fake_sdk.calls)

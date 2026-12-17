@@ -70,7 +70,7 @@ def recover_selected(node, args, spin_once, ok, sides=SIDES):
         while ok():
             spin_once(node, timeout_sec=.01)
             check_publishers()
-            if all(node.ready(s) and clients[s].server_is_ready() for s in sides):
+            if all(not node.unavailable_reason(s, recovery=True) and clients[s].server_is_ready() for s in sides):
                 break
             if time.monotonic() > deadline:
                 raise TimeoutError('MIT recovery action/feedback unavailable; rebuild and restart hand drivers')
@@ -102,7 +102,7 @@ def recover_selected(node, args, spin_once, ok, sides=SIDES):
         next_report = 0.0
         while ok():
             check_publishers()
-            node.require_ready(sides)
+            node.require_ready(sides, recovery=True)
             for side, future in results.items():
                 if future.done() and not future.result().result.success:
                     raise RuntimeError(f'{side}: {future.result().result.message}')
