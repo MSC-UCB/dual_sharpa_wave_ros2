@@ -16,11 +16,11 @@ def test_lifecycle_explicit_serial_and_independent_feedback(fake_sdk):
     hand = make_hand(fake_sdk)
     hand.start()
     hand.start()
-    assert fake_sdk.calls[:8] == [
+    assert fake_sdk.calls[:9] == [
         ('discover',), ('connect', 'LEFT-SERIAL'), ('mode', 'POSITION'), ('speed', 0.3),
-        ('current', 0.6), ('source', 'SDK'), ('start',), ('read',)]
+        ('current', 0.6), ('source', 'SDK'), ('read_mode',), ('start',), ('read',)]
     assert not any(c[0] == 'write' for c in fake_sdk.calls)
-    command = [0.01 * i for i in range(22)]
+    command = [min(hi, max(lo, math.radians(i))) for i, (lo, hi) in enumerate(hand.limits)]
     hand.set_joint_positions(command)
     assert fake_sdk.calls[-1] == ('write', command, False)
     assert hand.get_joint_positions() == pytest.approx([math.radians(i) for i in range(22)])
@@ -38,8 +38,10 @@ def test_nonidentity_mapping_both_directions(fake_sdk, monkeypatch):
     monkeypatch.setattr(module, 'URDF_TO_SDK_INDEX', inverse)
     hand = make_hand(fake_sdk)
     hand.start()
-    hand.set_joint_positions([float(i) for i in range(22)])
-    assert fake_sdk.calls[-1][1] == list(mapping)
+    fake_sdk.degrees = [0.] * 22
+    hand.set_joint_positions([i / 1000 for i in range(22)])
+    fake_sdk.degrees = list(range(22))
+    assert fake_sdk.calls[-1][1] == [i / 1000 for i in mapping]
     assert hand.get_joint_positions() == pytest.approx([math.radians(i) for i in inverse])
     hand.stop()
 
@@ -74,6 +76,7 @@ def test_discovery_timeout_never_connects_other_serial(fake_sdk):
 def test_runtime_failure_stops_and_rejects_future_commands(fake_sdk, failure):
     hand = make_hand(fake_sdk)
     hand.start()
+    fake_sdk.degrees = [0.] * 22
     fake_sdk.fail = failure
     with pytest.raises(BackendError):
         if failure.startswith('write'):
@@ -108,6 +111,7 @@ def test_invalid_command_does_not_reach_sdk(fake_sdk):
 def test_cleanup_error_reported_and_all_cleanup_attempted(fake_sdk, failure):
     hand = make_hand(fake_sdk)
     hand.start()
+    fake_sdk.degrees = [0.] * 22
     fake_sdk.fail = failure
     with pytest.raises(BackendError):
         hand.stop()

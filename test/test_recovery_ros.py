@@ -32,6 +32,7 @@ def system(monkeypatch, request):
     def factory(parameters):
         side = parameters['side']
         sdk = FakeSdk()
+        sdk.side = side
         sdk.degrees = [0.] * 22
         sdk.degrees[17] = getattr(request, 'param', 21.)
         sdks[side] = sdk

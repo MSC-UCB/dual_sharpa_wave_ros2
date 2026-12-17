@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 import json
+import math
+import time
 
 import pytest
 
@@ -15,6 +17,10 @@ class FakeSdk:
         self.devices = ['unrelated-device', 'RIGHT-SERIAL', 'LEFT-SERIAL']
         self.now = 0.0
         self.ControlMode = SimpleNamespace(POSITION='POSITION', MIT='MIT')
+        self.HandSide = SimpleNamespace(LEFT='left', RIGHT='right')
+        self.side = 'left'
+        self.seq = 0
+        self.frozen = False
         self.mode = 'POSITION'
         self.parameters = {'force_feedback_source': 0, 'mit_kp': [8.0] * 22,
                            'mit_kd': [0.1] * 22}
@@ -88,6 +94,18 @@ class FakeSdk:
 
     def set_joint_position(self, positions, interpolation):
         return self.status('write', list(positions), interpolation)
+
+    def get_device_info(self):
+        return SimpleNamespace(hand_side=self.side, firmware_version='fake', control_mode=self.mode)
+
+    def get_states(self):
+        status, q = self.get_joint_position_degree()
+        if status.code:
+            raise RuntimeError('read failure')
+        if not self.frozen:
+            self.seq = (self.seq + 1) % 65536
+        return SimpleNamespace(angles=list(map(math.radians, q)), sequence=self.seq,
+                               timestamp=self.seq * 2000, host_recv_time_us=time.time_ns() // 1000)
 
     def get_joint_position_degree(self):
         return self.status('read'), self.degrees.copy()

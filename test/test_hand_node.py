@@ -123,6 +123,7 @@ def test_timeout_hook_once_after_first_accepted_command(node, monkeypatch):
 
 
 def test_real_hardware_adapter_with_fake_sdk_uses_shared_ros_node(context, monkeypatch, fake_sdk):
+    fake_sdk.degrees = [0.] * 22
     adapter = SharpaSdkHand('LEFT-SERIAL', 0.3, 0.6, True, sdk_factory=lambda: fake_sdk)
     monkeypatch.setattr(hand_node, 'create_backend', lambda parameters: adapter)
     subject = hand_node.HandNode(context=context, enable_rosout=False)
@@ -130,11 +131,11 @@ def test_real_hardware_adapter_with_fake_sdk_uses_shared_ros_node(context, monke
     try:
         now = subject._started_at
         monkeypatch.setattr(hand_node.time, 'monotonic', lambda: now)
-        subject._on_command(JointState(position=[0.25] * 22))
+        subject._on_command(JointState(position=[0.05] * 22))
         subject._on_timer()
         published = subject._publisher.publish.call_args.args[0]
         assert list(published.position) == pytest.approx(adapter.get_joint_positions())
-        assert list(published.position) != [0.25] * 22
+        assert list(published.position) != [0.05] * 22
         subject._publisher.reset_mock()
         now += 0.6
         subject._on_timer()

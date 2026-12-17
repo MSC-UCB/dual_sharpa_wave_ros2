@@ -32,7 +32,7 @@ class RecoveryServer:
     def _accept(self, request):
         fields = ('minimum_duration_sec', 'max_speed_rad_s', 'max_acceleration_rad_s2',
                   'command_rate_hz', 'tolerance_rad', 'hold_time_sec', 'settle_timeout_sec')
-        if (self.active or not self.backend._started or self.backend._faulted or
+        if (self.active or not self.backend.available or
                 any(not math.isfinite(getattr(request, key)) or getattr(request, key) <= 0
                     for key in fields) or
                 request.command_rate_hz > min(100.0, self.node.settings['publish_rate_hz']) or
@@ -69,9 +69,7 @@ class RecoveryServer:
                 # Fresh feedback failure retains the SDK fault, but still ends
                 # the action and releases ownership of ordinary commands.
                 message = f'{message}; {error}'
-        self.node._last_command = None
-        self.node.timed_out = False
-        self.node._started_at = time.monotonic()
+        self.node.release_control()
         result = RecoverDefault.Result(success=success, message=message)
         if canceled:
             goal.canceled()

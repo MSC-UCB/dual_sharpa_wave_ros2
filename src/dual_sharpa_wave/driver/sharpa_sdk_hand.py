@@ -12,7 +12,10 @@ import time
 
 from dual_sharpa_wave.driver.backend import BackendError, HandInterface
 from dual_sharpa_wave.joints import SDK_TO_URDF_INDEX, URDF_TO_SDK_INDEX
-from dual_sharpa_wave.joints import validate_positions
+from dual_sharpa_wave.joints import (
+    JOINT_COUNT, bounded_joint_positions, joint_names, load_limits, positive, validate_positions,
+)
+from .gate import CommandGate, SampleTracker
 
 
 def load_sdk():
@@ -33,7 +36,8 @@ class SharpaSdkHand(HandInterface):
                  control_mode='position', mit_start_tolerance_rad=0.1,
                  command_timeout_sec=0.5, joint_limits=None,
                  joint_limit_tolerance_deg=5.0, recovery_worsening_deg=0.5,
-                 recovery_worsening_sec=0.2, mit_kp_ratio=None, mit_kd_ratio=None):
+                 recovery_worsening_sec=0.2, mit_kp_ratio=None, mit_kd_ratio=None,
+                 max_step_rad=.1, feedback_timeout_sec=.1):
         if not isinstance(serial_number, str) or not serial_number.strip():
             raise ValueError('sharpa_sdk requires an explicit nonempty serial_number')
         for name, value in (('speed_coeff', speed_coeff), ('current_coeff', current_coeff)):
@@ -52,7 +56,17 @@ class SharpaSdkHand(HandInterface):
             raise ValueError('Provide both startup Kp and Kd ratios')
         self._startup_gains = (None if mit_kp_ratio is None
                                else scaled_gains(mit_kp_ratio, mit_kd_ratio))
-        self._mit_last_command_at = None
+        from pathlib import Path
+        from ament_index_python.packages import get_package_share_directory
+        share = Path(get_package_share_directory('dual_sharpa_wave'))
+        self.names = joint_names(side)
+        self.limits = joint_limits if joint_limits is not None else load_limits(share)[side]
+        self.speeds = load_limits(share, velocities=True)[side]
+        self.gate = CommandGate(positive(max_step_rad, 'max_step_rad'))
+        self.feedback_timeout = positive(feedback_timeout_sec, 'feedback_timeout_sec')
+        self.device = {}
+        self.sample = {}
+        self.gains_known = True
         self._mit_start_tolerance = mit_start_tolerance_rad
         self._command_timeout = command_timeout_sec
         self.mit_limits = None
@@ -64,13 +78,7 @@ class SharpaSdkHand(HandInterface):
                 if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                     raise ValueError(f'MIT requires finite positive {name}')
             from dual_sharpa_wave.driver.mit_limits import MitLimits
-            from dual_sharpa_wave.joints import joint_names
-            if joint_limits is None:
-                from pathlib import Path
-                from ament_index_python.packages import get_package_share_directory
-                from dual_sharpa_wave.joints import load_limits
-                joint_limits = load_limits(Path(get_package_share_directory('dual_sharpa_wave')))[side]
-            self.mit_limits = MitLimits(joint_limits, joint_names(side), joint_limit_tolerance_deg,
+            self.mit_limits = MitLimits(self.limits, self.names, joint_limit_tolerance_deg,
                                         recovery_worsening_deg, recovery_worsening_sec)
         self.serial_number = serial_number.strip()
         self.speed_coeff, self.current_coeff = speed_coeff, current_coeff
@@ -120,12 +128,17 @@ class SharpaSdkHand(HandInterface):
             self._hand = self._manager.connect(self.serial_number)
             if self._hand is None:
                 raise BackendError(f'connect returned no hand for {self.serial_number}')
+            info = self._hand.get_device_info()
+            expected = sdk.HandSide.LEFT if self.side == 'left' else sdk.HandSide.RIGHT
+            if info.hand_side != expected or getattr(info, 'sn', self.serial_number) != self.serial_number:
+                raise BackendError(f'{self.serial_number}: device identity or side does not match {self.side}')
+            self.device = dict(serial=self.serial_number, side=self.side,
+                               firmware=getattr(info, 'firmware_version', None),
+                               mode=str(getattr(info, 'control_mode', 'unknown')))
+            self.tracker = SampleTracker(self.feedback_timeout)
+            self.sample = {}
             if self._tactile_enabled:
                 from dual_sharpa_wave.tactile.cache import TactileCache
-                info = self._hand.get_device_info()
-                expected = sdk.HandSide.LEFT if self.side == 'left' else sdk.HandSide.RIGHT
-                if info.hand_side != expected:
-                    raise BackendError(f'{self.serial_number}: hand side does not match {self.side}')
                 if not info.has_fingertip_tactile():
                     raise BackendError(f'{self.serial_number}: fingertip tactile is unsupported')
                 # A stopped cache stays closed for late callbacks from the old session.
@@ -149,11 +162,12 @@ class SharpaSdkHand(HandInterface):
             )
             for method, value in settings:
                 self._status(method, getattr(self._hand, method)(value))
-            if self.control_mode == 'mit' and not self.read_only:
+            if not self.read_only:
                 status, actual_mode = self._hand.get_control_mode()
                 self._status('get_control_mode', status)
-                if actual_mode != sdk.ControlMode.MIT:
-                    raise BackendError(f'MIT mode readback mismatch: {actual_mode}')
+                if actual_mode != settings[0][1]:
+                    raise BackendError(f'{self.control_mode.upper()} mode readback mismatch: {actual_mode}')
+                self.device['mode'] = str(actual_mode)
             self._bool('start', self._hand.start())
             if self._tactile is not None and not self._hand.is_tactile_ready():
                 raise BackendError('Tactile receiver is not ready after start')
@@ -174,47 +188,54 @@ class SharpaSdkHand(HandInterface):
         if command and self._faulted:
             raise BackendError('Hardware fault latched; restart the hand node before resuming')
 
+    @property
+    def available(self):
+        return self._started and not self._faulted
+
+    @property
+    def faulted(self):
+        return self._faulted
+
     def set_joint_positions(self, positions: Sequence[float]):
         if self.read_only:
             raise BackendError('Read-only session rejects all motion commands')
         self._require_started(command=True)
+        if not self.gains_known:
+            raise BackendError('Gain readback unknown. Read device gains before motion.')
         canonical = validate_positions(positions)
-        if self.control_mode == 'mit':
-            self._set_mit_positions(canonical)
-            return
-        sdk_positions = [canonical[index] for index in SDK_TO_URDF_INDEX]
-        try:
-            self._status('set_joint_position', self._hand.set_joint_position(sdk_positions, self.interpolation))
-        except Exception as error:
-            self._trip(error)
-
-    def _set_mit_positions(self, positions):
-        current = self.get_joint_positions()  # Observe actual limits even before the next timer tick.
-        if self.mit_limits.state != 'normal':
-            raise ValueError(f'MIT {self.mit_limits.state}: {self.mit_limits.reason}; '
-                             'use the default-pose recovery action')
-        target = self.mit_limits.clip(positions)
+        current = self.get_joint_positions()
+        guard = self.mit_limits
+        if guard and guard.state != 'normal':
+            raise ValueError(f'MIT {guard.state}: {guard.reason}. Use default-pose recovery')
         now = self._clock()
-        if (self._mit_last_command_at is not None and
-                now - self._mit_last_command_at > self._command_timeout):
-            # A new publisher may arrive before the node's idle timer runs.
-            self.on_command_timeout()
-        if self._mit_last_command_at is None:
-            # Initial/resumed commands take over at freshly measured pose.
-            clipped_current = self.mit_limits.clip(current)
-            if max(abs(q - p) for q, p in zip(target, clipped_current)) > self._mit_start_tolerance:
+        if self.gate.last_at is not None and now - self.gate.last_at > (self._command_timeout or .5):
+            if self._command_timeout > 0:
+                self.on_command_timeout()
+            self.gate.release()
+        target = bounded_joint_positions(canonical, self.limits, self.names)
+        if guard and self.gate.previous is None:
+            actual = guard.clip(current)
+            if max(abs(q - p) for q, p in zip(target, actual)) > self._mit_start_tolerance:
                 raise ValueError('MIT takeover target too far from feedback; load current pose first')
-            command = clipped_current
-            now = self._clock()
+            target = actual
+        credit = self.gate.check_step(target, current, now, self.speeds, self.names)
+        if guard:
+            self._write_mit(target)
         else:
-            command = target
-        self._write_mit(command)
-        self._mit_last_command_at = now
+            try:
+                sdk_positions = [target[i] for i in SDK_TO_URDF_INDEX]
+                self._status('set_joint_position', self._hand.set_joint_position(sdk_positions, self.interpolation))
+            except Exception as error:
+                self._trip(error)
+        self.gate.previous = target
+        self.gate.credit = credit
+        self.gate.last_at = self._clock()
+        return target
 
     def _write_mit(self, command):
         try:
             self._status('set_mit_control', self._hand.set_mit_control(
-                [command[index] for index in SDK_TO_URDF_INDEX], [0.0] * 22, [0.0] * 22))
+                [command[index] for index in SDK_TO_URDF_INDEX], [0.0] * JOINT_COUNT, [0.0] * JOINT_COUNT))
         except Exception as error:
             self._trip(error)
 
@@ -275,18 +296,19 @@ class SharpaSdkHand(HandInterface):
             raise BackendError('Recovery requires writable MIT mode')
         current = self.get_joint_positions()
         self.mit_limits.begin(current)
-        self._mit_last_command_at = None
+        self.gate.release()
         return current
 
     def set_recovery_positions(self, positions):
         self._require_started(command=True)
+        self.get_joint_positions()
         self._write_mit(self.mit_limits.recovery_target(positions))
 
     def cancel_recovery(self, reason):
         if self.mit_limits is not None and self.mit_limits.state == 'recovering':
             current = self.get_joint_positions()
             self.mit_limits.cancel(current, self._clock())
-        self._mit_last_command_at = None
+        self.gate.release()
 
     def finish_recovery(self, tolerance_rad=math.radians(2.0)):
         self._require_started(command=True)
@@ -294,7 +316,7 @@ class SharpaSdkHand(HandInterface):
         if max(abs(q) for q in current) > tolerance_rad:
             raise BackendError('Measured hand moved away from default pose before completion')
         self.mit_limits.finish(current)
-        self._mit_last_command_at = None
+        self.gate.release()
 
     def fail_recovery(self, reason):
         self._trip(BackendError(reason))
@@ -302,10 +324,19 @@ class SharpaSdkHand(HandInterface):
     def get_joint_positions(self):
         self._require_started()
         try:
-            status, degrees = self._hand.get_joint_position_degree()
-            self._status('get_joint_position_degree', status)
-            values = validate_positions(degrees)
-            positions = [math.radians(values[index]) for index in URDF_TO_SDK_INDEX]
+            started = time.monotonic_ns()
+            state = self._hand.get_states()
+            elapsed = time.monotonic_ns() - started
+            age = (time.time_ns() // 1000 - state.host_recv_time_us) * 1e-6
+            if not -.05 <= age <= self.feedback_timeout:
+                raise BackendError(f'SDK joint sample stale or clock invalid ({age:.4f}s)')
+            self.tracker.observe(state.sequence, self._clock())
+            values = validate_positions(state.angles)
+            positions = [values[index] for index in URDF_TO_SDK_INDEX]
+            self.sample = dict(sequence=state.sequence, device_us=state.timestamp,
+                               host_us=state.host_recv_time_us, read_ns=elapsed,
+                               new_samples=self.tracker.samples, duplicates=self.tracker.duplicates,
+                               advance=self.tracker.advance)
             if self.mit_limits is not None:
                 self.mit_limits.observe(positions, self._clock())
             return positions
@@ -314,6 +345,7 @@ class SharpaSdkHand(HandInterface):
 
     def _trip(self, error):
         self._faulted = True
+        self.fault_reason = str(error)
         if self.mit_limits is not None:
             self.mit_limits.state, self.mit_limits.reason = 'faulted', str(error)
         try:
@@ -342,7 +374,7 @@ class SharpaSdkHand(HandInterface):
         attempted = self._connection_attempted
         self._hand = self._manager = None
         self._connection_attempted = self._started = False
-        self._mit_last_command_at = None
+        self.gate.release()
         errors = []
         if hand is not None:
             try:

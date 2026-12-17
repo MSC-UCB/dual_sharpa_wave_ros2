@@ -63,14 +63,14 @@ def test_nonidentity_mit_mapping(mit_hand, fake_sdk, monkeypatch):
 @pytest.mark.parametrize('joint,actual', [
     (17, .26405816452245695), (7, -.002), (18, -.1745329300574517),
 ])
-def test_targets_are_clipped_but_actual_feedback_is_unchanged(mit_hand, fake_sdk, resume, joint, actual):
+def test_measured_takeover_clips_feedback_without_altering_readback(mit_hand, fake_sdk, resume, joint, actual):
     mit_hand.start()
     if resume:
         mit_hand.set_joint_positions([0.0] * 22)
         fake_sdk.now += 1.0
     fake_sdk.degrees[joint] = module.math.degrees(actual)
     raw = mit_hand.get_joint_positions()
-    mit_hand.set_joint_positions(raw)
+    mit_hand.set_joint_positions(mit_hand.mit_limits.clip(raw))
     expected = raw.copy()
     lo, hi = mit_hand.mit_limits.limits[joint]
     expected[joint] = min(hi, max(lo, actual))
@@ -79,8 +79,8 @@ def test_targets_are_clipped_but_actual_feedback_is_unchanged(mit_hand, fake_sdk
     fake_sdk.now += .01
     target = raw.copy()
     target[joint] = actual * 1.01
-    mit_hand.set_joint_positions(target)
-    assert fake_sdk.calls[-1][1] == mit_hand.mit_limits.clip(target)
+    with pytest.raises(ValueError, match="outside"):
+        mit_hand.set_joint_positions(target)
     assert mit_hand.get_joint_positions() == raw
 
 
@@ -92,15 +92,16 @@ def test_first_target_distance_still_checked_against_actual_pose(mit_hand, fake_
     with pytest.raises(ValueError, match='load current pose'):
         mit_hand.set_joint_positions(target)
     assert not any(c[0] == 'mit_write' for c in fake_sdk.calls)
-    assert mit_hand._mit_last_command_at is None
+    assert mit_hand.gate.last_at is None
 
 
-def test_arbitrary_outside_requests_clip_without_locking(mit_hand, fake_sdk):
+def test_arbitrary_outside_requests_reject_without_locking(mit_hand, fake_sdk):
     mit_hand.start()
     mit_hand.set_joint_positions([0.0] * 22)
-    for requested, bound in ((99., 1), (-99., 0)):
-        mit_hand.set_joint_positions([requested] * 22)
-        assert fake_sdk.calls[-1][1] == [limits[bound] for limits in mit_hand.mit_limits.limits]
+    for requested in (99., -99.):
+        with pytest.raises(ValueError, match="outside"):
+            mit_hand.set_joint_positions([requested] * 22)
+        assert sum(c[0] == 'mit_write' for c in fake_sdk.calls) == 1
         assert mit_hand.mit_limits.state == 'normal'
         assert not mit_hand._faulted
 
@@ -109,12 +110,12 @@ def test_arbitrary_outside_requests_clip_without_locking(mit_hand, fake_sdk):
 def test_invalid_positions_do_not_write_or_refresh_timeout(mit_hand, fake_sdk, bad):
     mit_hand.start()
     mit_hand.set_joint_positions([0.0] * 22)
-    accepted_at = mit_hand._mit_last_command_at
+    accepted_at = mit_hand.gate.last_at
     fake_sdk.now += .01
     with pytest.raises(ValueError):
         mit_hand.set_joint_positions(bad)
     assert sum(c[0] == 'mit_write' for c in fake_sdk.calls) == 1
-    assert mit_hand._mit_last_command_at == accepted_at
+    assert mit_hand.gate.last_at == accepted_at
 
 
 @pytest.mark.parametrize('timer_first', [False, True])
@@ -144,7 +145,7 @@ def test_far_resume_target_rejected_but_current_pose_can_resume(mit_hand, fake_s
     fake_sdk.now += 1.0
     with pytest.raises(ValueError, match='load current pose'):
         mit_hand.set_joint_positions([0.2] * 22)
-    assert mit_hand._mit_last_command_at is None
+    assert mit_hand.gate.last_at is None
     assert sum(c[0] == 'mit_write' for c in fake_sdk.calls) == 1
     mit_hand.set_joint_positions(mit_hand.get_joint_positions())
     assert sum(c[0] == 'mit_write' for c in fake_sdk.calls) == 2

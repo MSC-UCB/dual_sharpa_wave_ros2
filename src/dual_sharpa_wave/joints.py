@@ -80,7 +80,7 @@ def positive(value, name, *, allow_zero=False):
     return value
 
 
-def load_limits(share: Path):
+def load_limits(share: Path, *, velocities=False):
     limits = {}
     for side in SIDES:
         root = ET.parse(share / 'urdf' / f'{side}_sharpa_wave_with_flange.urdf').getroot()
@@ -91,7 +91,7 @@ def load_limits(share: Path):
             lo, hi = float(limit.get('lower')), float(limit.get('upper'))
             if not math.isfinite(lo) or not math.isfinite(hi) or lo >= hi:
                 raise ValueError(f'invalid model limits: {name}')
-            bounds.append((lo, hi))
+            bounds.append(positive(float(limit.get('velocity')), name) if velocities else (lo, hi))
         limits[side] = tuple(bounds)
     return limits
 

@@ -121,7 +121,13 @@ def run(node, args, spin_once, ok):
         if now < next_tick:
             continue
         elapsed = now - started
-        node.send(plan.sample(elapsed))
+        sample = plan.sample(elapsed)
+        if getattr(node, 'limits', None):
+            # An inward zero trajectory may start just outside the model.
+            # Retain raw measured feedback, but never send the outside part.
+            sample = {s: [min(hi, max(lo, q)) for q, (lo, hi) in zip(row, node.limits[s])]
+                      for s, row in sample.items()}
+        node.send(sample)
         last_sent = now
         next_tick = now + 1 / args.rate
         if elapsed >= plan.duration:
@@ -146,6 +152,9 @@ def execute(args):
     import rclpy
     from rclpy.executors import ExternalShutdownException
     from dual_sharpa_wave.motion.client import CommandClient
+    from dual_sharpa_wave.joints import load_limits
+    from ament_index_python.packages import get_package_share_directory
+    from pathlib import Path
     from dual_sharpa_wave.motion.recovery_client import driver_modes, recover_selected
 
     sides = tuple(default_targets(args.side))
@@ -156,6 +165,7 @@ def execute(args):
         mode = driver_modes(node, args.wait_timeout, rclpy.spin_once, rclpy.ok, sides=sides)
         if mode == 'mit':
             return recover_selected(node, args, rclpy.spin_once, rclpy.ok, sides=sides)
+        node.limits = load_limits(Path(get_package_share_directory('dual_sharpa_wave')))
         return run(node, args, rclpy.spin_once, rclpy.ok)
     except (KeyboardInterrupt, ExternalShutdownException):
         print('Interrupted: stopped new targets; this is not a hardware stop.', file=sys.stderr)

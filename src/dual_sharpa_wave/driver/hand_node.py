@@ -19,6 +19,7 @@ from dual_sharpa_wave.joints import joint_names
 from dual_sharpa_wave.joints import canonical_positions, validate_positions
 from dual_sharpa_wave.driver.mock_hand import MockHand
 from dual_sharpa_wave.qos import hand_qos
+from .gate import CommandGate
 
 
 def create_backend(parameters: dict) -> HandInterface:
@@ -39,6 +40,8 @@ def create_backend(parameters: dict) -> HandInterface:
             joint_limit_tolerance_deg=parameters['joint_limit_tolerance_deg'],
             recovery_worsening_deg=parameters['recovery_worsening_deg'],
             recovery_worsening_sec=parameters['recovery_worsening_sec'],
+            max_step_rad=parameters['max_step_rad'],
+            feedback_timeout_sec=parameters['feedback_timeout_sec'],
         )
     raise ValueError("backend must be 'mock' or 'sharpa_sdk'")
 
@@ -49,7 +52,7 @@ class HandNode(Node):
         self._backend = None
         self._closed = False
         self._warnings = {}
-        self._last_command = None
+        self._gain_server = None
         self._recovery = None
         self._control_state = None
         self.timed_out = False
@@ -63,6 +66,7 @@ class HandNode(Node):
                 'control_mode': 'position',
                 'mit_kp_ratio': 0.6, 'mit_kd_ratio': 0.6,
                 'mit_start_tolerance_rad': 0.1,
+                'max_step_rad': 0.1, 'feedback_timeout_sec': 0.1, 'command_max_age_sec': 0.2,
                 'joint_limit_tolerance_deg': 5.0,
                 'recovery_worsening_deg': 0.5, 'recovery_worsening_sec': 0.2,
                 'recovery_client_timeout_sec': 0.5,
@@ -80,8 +84,11 @@ class HandNode(Node):
             ):
                 if not math.isfinite(self.settings[key]):
                     raise ValueError(f'{key} must be finite')
-            if self.settings['publish_rate_hz'] <= 0:
-                raise ValueError('publish_rate_hz must be positive')
+            for key in ('publish_rate_hz', 'max_step_rad', 'feedback_timeout_sec', 'command_max_age_sec'):
+                if not math.isfinite(self.settings[key]) or self.settings[key] <= 0:
+                    raise ValueError(f'{key} must be finite and positive')
+            if self.settings['command_timeout_sec'] < 0:
+                raise ValueError('command_timeout_sec cannot be negative')
             if not 0 < self.settings['tactile_publish_rate_hz'] <= 100:
                 raise ValueError('tactile_publish_rate_hz must be in (0, 100]')
             if self.settings['control_mode'] not in ('position', 'mit'):
@@ -103,7 +110,10 @@ class HandNode(Node):
                 self.settings,
                 _tactile_stamp_clock=lambda: self.get_clock().now().to_msg()))
             self._backend.start()
-            if self.settings['backend'] == 'sharpa_sdk' and self.settings['control_mode'] == 'mit':
+            self.hardware = self.settings['backend'] == 'sharpa_sdk'
+            self.gate = self._backend.gate if self.hardware else CommandGate()
+            self.gate.max_age = self.settings['command_max_age_sec']
+            if self.hardware and self.settings['control_mode'] == 'mit' and not self.settings['read_only']:
                 self.get_logger().info(
                     f'MIT settings after startup (Kp ratio={self.settings["mit_kp_ratio"]}, '
                     f'Kd ratio={self.settings["mit_kd_ratio"]}): '
@@ -111,7 +121,7 @@ class HandNode(Node):
             self._started_at = self._last_update = time.monotonic()
             self._publisher = self.create_publisher(JointState, 'joint_states', hand_qos())
             self._subscription = None if self.settings['read_only'] else self.create_subscription(
-                JointState, 'joint_command', self._on_command, hand_qos(),
+                JointState, 'joint_command', self._receive_command, hand_qos(),
             )
             if (self.settings['control_mode'] == 'mit' and self.settings['backend'] == 'sharpa_sdk'
                     and not self.settings['read_only']):
@@ -172,26 +182,55 @@ class HandNode(Node):
             self.get_logger().warning(message)
             self._warnings[category] = now
 
-    def _on_command(self, msg: JointState) -> None:
-        if self.settings['read_only']:
-            self._warn('read_only', 'Read-only node rejects motion commands')
-            return
-        if self._recovery is not None and self._recovery.active:
-            self._warn('recovery_command', 'Default-pose recovery owns control; ordinary command rejected')
-            return
+    @property
+    def _last_command(self):
+        return self.gate.last_at
+
+    def release_control(self):
+        self.gate.release()
+        self.timed_out = False
+        self._started_at = time.monotonic()
+
+    def _receive_command(self, msg, info):
+        self._on_command(msg, info)
+
+    def _on_command(self, msg: JointState, info=None) -> None:
+        stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+        owner = None
         try:
+            if self.settings['read_only']:
+                raise ValueError('Read-only session')
+            if self._recovery and self._recovery.active:
+                raise ValueError('Recovery owns control')
+            if self._gain_server and self._gain_server.transition.remaining:
+                raise ValueError('Adjusting gains')
             if self.settings['control_mode'] == 'mit' and (len(msg.velocity) or len(msg.effort)):
                 raise ValueError('MIT position interface requires empty velocity and effort arrays')
             positions = canonical_positions(msg.name, msg.position, self.names)
-        except ValueError as error:
+            if self.hardware and info is not None:
+                # Jazzy MessageInfo lacks publisher_gid. Only accept unambiguous endpoints.
+                endpoints = self.get_publishers_info_by_topic(self._subscription.topic_name)
+                if len(endpoints) != 1:
+                    raise ValueError('Expected exactly one command publisher')
+                owner = bytes(endpoints[0].endpoint_gid).hex()
+                if not stamp:
+                    stamp = info.get('source_timestamp') or 0
+                if not stamp:
+                    raise ValueError('Missing command and DDS source timestamps')
+            now = time.monotonic()
+            if (self._last_command is not None and
+                    now - self._last_command > (self.settings['command_timeout_sec'] or .5)):
+                if self.hardware and self.settings['command_timeout_sec']:
+                    self._backend.on_command_timeout()
+                self.release_control()
+            self.gate.check_stamp(stamp, self.get_clock().now().nanoseconds, owner)
+            actual = self._backend.set_joint_positions(positions)
+        except Exception as error:
+            self.gate.rejected += 1
+            self.gate.last_error = str(error)
             self._warn('command', f'Rejected entire joint command: {error}')
             return
-        try:
-            self._backend.set_joint_positions(positions)
-        except Exception as error:
-            self._warn('write', f'Backend command failed: {error}')
-            return
-        self._last_command = time.monotonic()
+        self.gate.accept(stamp, owner, time.monotonic())
         self.timed_out = False
 
     def _on_timer(self) -> None:
