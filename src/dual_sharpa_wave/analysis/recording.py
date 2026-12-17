@@ -23,7 +23,7 @@ def run_dir(label):
         repo = next((p for p in candidates if (p / 'src/dual_sharpa_wave/joints.py').is_file()), None)
         if repo is None:
             raise RuntimeError('Run from the Sharpa repository or workspace, or set SHARPA_RUN_DIR')
-        root = repo / 'run'
+        root = repo / 'runs'
     path = Path(root).expanduser() / (datetime.now().strftime('%Y%m%d_%H%M%S_%f_') + label)
     path.mkdir(parents=True)
     return path

@@ -103,3 +103,17 @@ def test_write_periods_count_late_streaks():
     stats = timing([0, 10_000_000, 30_000_000, 50_000_000, 60_000_000], 100)
     assert stats['late_fraction'] == 0.5
     assert stats['longest_late_streak'] == 2
+
+
+@pytest.mark.parametrize('cwd', ['workspace', 'repository'])
+def test_default_recording_directory_is_repository_runs(tmp_path, monkeypatch, cwd):
+    from dual_sharpa_wave.analysis.recording import run_dir
+
+    repo = tmp_path / 'src/dual_sharpa_wave_ros2'
+    marker = repo / 'src/dual_sharpa_wave/joints.py'
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    monkeypatch.delenv('SHARPA_RUN_DIR', raising=False)
+    monkeypatch.chdir(tmp_path if cwd == 'workspace' else repo)
+    output = run_dir('check')
+    assert output.is_dir() and output.parent == repo / 'runs'

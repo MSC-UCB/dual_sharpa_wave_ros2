@@ -39,7 +39,7 @@ ros2 run dual_sharpa_wave check_motion.py --execute
 ```
 
 The controller prints the recording directory. Hardware checks, tactile captures
-and waveforms default to the ignored `run/` in this repository. Use
+and waveforms default to the ignored `runs/` in this repository. Use
 `SHARPA_RUN_DIR` to set an explicit root. For single-hand preview use
 `ros2 launch dual_sharpa_wave single_sharpa.launch.py prefix:=right_ backend:=mock use_rviz:=true`.
 

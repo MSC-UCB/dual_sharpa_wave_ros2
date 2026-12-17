@@ -140,7 +140,7 @@ The [W01 manual](https://sharpa-robotics.github.io/sharpa-docs/?lang=zh-CN#2-per
 lists 500 Hz control. Repeated polls can see the same packet. Counter jumps
 under downsampling alone cannot measure loss. This short run did not measure
 sustained command throughput, tracking bandwidth or Position mode. Keep the
-100 Hz default. For reproduction, copy the hardware YAML into `run/`, set
+100 Hz default. For reproduction, copy the hardware YAML into `runs/`, set
 `read_only: true` and `tactile_enabled` on each selected node, then use
 `config_file`, `hands`, `publish_rate_hz` and explicit `read_only:=true`.
 Run `check_hardware.py` for the matching sides. A longer baseline should use

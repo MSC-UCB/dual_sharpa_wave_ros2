@@ -44,7 +44,7 @@ and use Load Current Pose before restarting.
 
 ## Read the result
 
-Each waveform run prints a new directory under the repository's ignored `run/`.
+Each waveform run prints a new directory under the repository's ignored `runs/`.
 Set `SHARPA_RUN_DIR` when using an installation without its source checkout.
 
 | File | Contents |
@@ -57,8 +57,8 @@ Set `SHARPA_RUN_DIR` when using an installation without its source checkout.
 Replay either a directory or an old `index_pip.csv` from the repository root.
 
 ```bash
-ros2 run dual_sharpa_wave check_motion.py --replay run/"$directory"
-ros2 run dual_sharpa_wave check_motion.py --replay run/"$directory"/index_pip.csv
+ros2 run dual_sharpa_wave check_motion.py --replay runs/"$directory"
+ros2 run dual_sharpa_wave check_motion.py --replay runs/"$directory"/index_pip.csv
 ```
 
 Set `directory` to the recorded name before running either command. Legacy CSV computes peak error,
