@@ -8,16 +8,9 @@ from rclpy.action import ActionClient
 from std_msgs.msg import String
 from dual_sharpa_wave.action import RecoverDefault
 
-from .control_model import SIDES
-from .joint_names import joint_names
-from .zero_trajectory import zero_duration
-
-
-def selected_sides(sides):
-    sides = tuple(sides)
-    if not sides or len(set(sides)) != len(sides) or any(s not in SIDES for s in sides):
-        raise ValueError('sides must contain left and/or right, without duplicates')
-    return sides
+from dual_sharpa_wave.joints import SIDES, selected_sides
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.zero_trajectory import zero_duration
 
 
 def driver_modes(node, timeout, spin_once, ok, sides=SIDES):

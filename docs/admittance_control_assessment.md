@@ -108,9 +108,9 @@ Pilot 的傳輸是其內部 `request(SET_PARAMETER, ...)`，不是直接呼叫 P
 | --- | --- |
 | `launch/dual_sharpa.launch.py`、`single_sharpa.launch.py` | 加入 `admittance` 選項，明確選擇對應設定檔 |
 | `config/dual_sharpa_admittance.yaml`（建議新增） | 分離導納模式設定；第一版保留裝置既有導納參數，不填入猜測增益 |
-| `dual_sharpa_wave/hand_node.py` | 新模式驗證、模式適用的命令欄位檢查、診斷與逾時處理；保持參數在啟動時選定 |
-| `dual_sharpa_wave/sharpa_sdk_hand.py` | 明確 mode mapping、模式讀回、已確認的導納命令路徑、參數讀取與錯誤處理 |
-| `dual_sharpa_wave/hand_interface.py` | 若確認輸入為關節位置參考，可沿用 `set_joint_positions()`，不必先改上層 topic |
+| `src/dual_sharpa_wave/driver/hand_node.py` | 新模式驗證、模式適用的命令欄位檢查、診斷與逾時處理；保持參數在啟動時選定 |
+| `src/dual_sharpa_wave/driver/sharpa_sdk_hand.py` | 明確 mode mapping、模式讀回、已確認的導納命令路徑、參數讀取與錯誤處理 |
+| `src/dual_sharpa_wave/driver/backend.py` | 若確認輸入為關節位置參考，可沿用 `set_joint_positions()`，不必先改上層 topic |
 | `mit_limits.py` 與 recovery/state 流程 | 抽出可共用的限制與接管檢查；導納停止／恢復策略另定，不直接套用 MIT |
 | 導納參數讀寫模組（後續新增） | 集中處理 schema、單位、陣列長度、SDK 排序、讀回比對與版本差異 |
 
@@ -230,12 +230,12 @@ K_target[i] = K_baseline[i] × K_ratio
 
 ## 12. 來源索引
 
-- [目前 SDK adapter](../dual_sharpa_wave/sharpa_sdk_hand.py)：模式限制、啟動、MIT 指令及 timeout 行為。
-- [ROS hand node](../dual_sharpa_wave/hand_node.py)：命令 topic、欄位驗證、回授及模式專用 service/action。
-- [後端接口](../dual_sharpa_wave/hand_interface.py)、[關節排序](../dual_sharpa_wave/joint_names.py)。
+- [目前 SDK adapter](../src/dual_sharpa_wave/driver/sharpa_sdk_hand.py)：模式限制、啟動、MIT 指令及 timeout 行為。
+- [ROS hand node](../src/dual_sharpa_wave/driver/hand_node.py)：命令 topic、欄位驗證、回授及模式專用 service/action。
+- [後端接口](../src/dual_sharpa_wave/driver/backend.py)、[關節排序](../src/dual_sharpa_wave/joints.py)。
 - [MIT 預設設定](../config/dual_sharpa_mit.yaml)、[雙手 launch](../launch/dual_sharpa.launch.py)、[單手 launch](../launch/single_sharpa.launch.py)。
-- [MIT 參數讀取](../dual_sharpa_wave/mit_control.py)、[觸覺資料處理](../dual_sharpa_wave/tactile.py)。
-- [現有 MIT 調參 GUI](../dual_sharpa_wave/mit_gains_gui.py)、[MIT 調參 service](../dual_sharpa_wave/mit_gain_server.py)、[MIT 增益基準與過渡](../dual_sharpa_wave/mit_gains.py)：供後續工具架構參考，不代表導納可沿用相同參數或過渡策略。
+- [MIT 參數讀取](../src/dual_sharpa_wave/driver/mit_settings.py)、[觸覺資料處理](../src/dual_sharpa_wave/tactile/cache.py)。
+- [現有 MIT 調參 GUI](../src/dual_sharpa_wave/motion/mit_gains_gui.py)、[MIT 調參 service](../src/dual_sharpa_wave/driver/mit_gain_server.py)、[MIT 增益基準與過渡](../src/dual_sharpa_wave/mit_gains.py)：供後續工具架構參考，不代表導納可沿用相同參數或過渡策略。
 - `/opt/sharpa-wave-sdk/include/SharpaWaveSDK.h`：enum 約第 84–99 行；位置／MIT 命令約第 711–741 行；模式切換使能語意約第 782–794 行；通用參數約第 966–982 行。
 - `/opt/sharpa-wave-sdk/VERSION`、`sdk-release-info.json`：版本與發行相容資料。
 - Python 離線檢查：`sharpa.ControlMode.__members__`、`SharpaWave` methods/docstrings，確認模式 14 與參數／位置接口。

@@ -83,7 +83,7 @@ ros2 pkg prefix dual_sharpa_wave
 ros2 pkg executables dual_sharpa_wave
 ros2 interface show dual_sharpa_wave/action/RecoverDefault
 ros2 interface show dual_sharpa_wave/srv/MitGains
-python3 -c 'from dual_sharpa_wave.action import RecoverDefault; from dual_sharpa_wave.srv import MitGains; from dual_sharpa_wave import hand_node; print(hand_node.__file__)'
+python3 -c 'from dual_sharpa_wave.action import RecoverDefault; from dual_sharpa_wave.srv import MitGains; from dual_sharpa_wave.driver import hand_node; print(hand_node.__file__)'
 python3 -m pytest -q src/dual_sharpa_wave_ros2/test -m 'not integration'
 ```
 

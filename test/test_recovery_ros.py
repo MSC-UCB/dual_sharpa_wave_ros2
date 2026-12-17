@@ -15,10 +15,10 @@ from std_msgs.msg import String
 from dual_sharpa_wave.action import RecoverDefault
 
 from conftest import FakeSdk
-from dual_sharpa_wave import hand_node
-from dual_sharpa_wave.control_ros import CommandClient
-from dual_sharpa_wave.recovery_client import driver_modes, recover_both, recover_selected
-from dual_sharpa_wave.sharpa_sdk_hand import SharpaSdkHand
+from dual_sharpa_wave.driver import hand_node
+from dual_sharpa_wave.motion.client import CommandClient
+from dual_sharpa_wave.motion.recovery_client import driver_modes, recover_both, recover_selected
+from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
 
 
 @pytest.fixture

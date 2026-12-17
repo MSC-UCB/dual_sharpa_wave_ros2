@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from .joint_names import JOINT_COUNT
+from dual_sharpa_wave.joints import JOINT_COUNT
 
 
 class BackendError(RuntimeError):

@@ -21,7 +21,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 ament_get_python_install_dir(PYTHON_INSTALL_DIR)
 install(DIRECTORY src/dual_sharpa_wave/
   DESTINATION "${PYTHON_INSTALL_DIR}/${PROJECT_NAME}"
-  PATTERN "__init__.py" EXCLUDE
+  REGEX "/dual_sharpa_wave/__init__[.]py$" EXCLUDE
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
 )

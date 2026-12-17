@@ -14,18 +14,18 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
 
-from .hand_interface import HandInterface
-from .joint_names import joint_names
-from .joint_validation import canonical_positions, validate_positions
-from .mock_hand import MockHand
-from .qos import hand_qos
+from dual_sharpa_wave.driver.backend import HandInterface
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.joints import canonical_positions, validate_positions
+from dual_sharpa_wave.driver.mock_hand import MockHand
+from dual_sharpa_wave.qos import hand_qos
 
 
 def create_backend(parameters: dict) -> HandInterface:
     if parameters['backend'] == 'mock':
         return MockHand()
     if parameters['backend'] == 'sharpa_sdk':
-        from .sharpa_sdk_hand import SharpaSdkHand
+        from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
         return SharpaSdkHand(
             parameters['serial_number'], parameters['speed_coeff'],
             parameters['current_coeff'], parameters['interpolation'],
@@ -97,7 +97,7 @@ class HandNode(Node):
                         raise ValueError(f'MIT requires finite positive {name}')
             # Fail before connecting hardware when generated interfaces are missing.
             if self.settings['tactile_enabled']:
-                from .tactile_contract import message_type
+                from dual_sharpa_wave.tactile.contract import message_type
                 tactile_frame_type = message_type()
             self._backend = create_backend(dict(
                 self.settings,
@@ -115,7 +115,7 @@ class HandNode(Node):
             )
             if (self.settings['control_mode'] == 'mit' and self.settings['backend'] == 'sharpa_sdk'
                     and not self.settings['read_only']):
-                from .recovery_server import RecoveryServer
+                from dual_sharpa_wave.driver.recovery_server import RecoveryServer
                 from rclpy.qos import QoSProfile, DurabilityPolicy
                 self._state_publisher = self.create_publisher(
                     String, 'control_state', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -124,7 +124,7 @@ class HandNode(Node):
             # Scheduling and timeout use elapsed steady time, not adjustable ROS time.
             self._steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
             if self._recovery is not None:
-                from .mit_gain_server import MitGainServer
+                from dual_sharpa_wave.driver.mit_gain_server import MitGainServer
                 self._gain_server = MitGainServer(self, self._backend, self._steady_clock)
             self._timer = self.create_timer(
                 1.0 / self.settings['publish_rate_hz'], self._on_timer,
@@ -135,7 +135,7 @@ class HandNode(Node):
             self._frame_publishers = {}
             self._tactile_formats = {}
             if self.settings['tactile_enabled']:
-                from .tactile import BLOCKS, FINGERS
+                from dual_sharpa_wave.tactile.cache import BLOCKS, FINGERS
                 from std_msgs.msg import Float64MultiArray
                 from rclpy.qos import QoSProfile, ReliabilityPolicy
                 qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -243,8 +243,8 @@ class HandNode(Node):
             self._control_state = state
 
     def _on_tactile_timer(self):
-        from .tactile import FINGERS, to_image
-        from .tactile_contract import to_frame_message
+        from dual_sharpa_wave.tactile.cache import FINGERS, to_image
+        from dual_sharpa_wave.tactile.contract import to_frame_message
         from std_msgs.msg import Float64MultiArray
         frames, error = self._backend.take_tactile_frames()
         if error:

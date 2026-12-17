@@ -8,7 +8,7 @@ from rclpy.task import Future
 from std_msgs.msg import String
 from dual_sharpa_wave.action import RecoverDefault
 
-from .zero_trajectory import zero_duration, zero_sample
+from dual_sharpa_wave.zero_trajectory import zero_duration, zero_sample
 
 
 class RecoveryServer:

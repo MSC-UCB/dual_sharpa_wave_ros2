@@ -5,19 +5,16 @@ import time
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
-from .control_model import SIDES, bounded_positions, positive
-from .joint_names import joint_names
-from .joint_validation import canonical_positions, validate_positions
-from .qos import hand_qos
+from dual_sharpa_wave.joints import SIDES, bounded_positions, positive, selected_sides
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.joints import canonical_positions, validate_positions
+from dual_sharpa_wave.qos import hand_qos
 
 
 class CommandClient(Node):
     def __init__(self, name, limits, state_timeout=1.0, *, sides=SIDES, **kwargs):
         """With limits=None, validate message shape/finite values without clipping."""
-        sides = tuple(sides)
-        if not sides or len(set(sides)) != len(sides) or any(s not in SIDES for s in sides):
-            raise ValueError('sides must contain left and/or right, without duplicates')
-        self.sides = sides
+        self.sides = selected_sides(sides)
         super().__init__(name, **kwargs)
         self.limits = limits
         self.state_timeout = positive(state_timeout, 'state-timeout')

@@ -2,8 +2,8 @@ import math
 
 import pytest
 
-from dual_sharpa_wave.hand_interface import BackendError
-from dual_sharpa_wave.mock_hand import MockHand
+from dual_sharpa_wave.driver.backend import BackendError
+from dual_sharpa_wave.driver.mock_hand import MockHand
 
 
 def hand():

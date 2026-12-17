@@ -10,8 +10,9 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.utilities import remove_ros_args
 
-from .control_model import SIDES, Waveform, WaveSequence, axis_indices, load_limits, positive
-from .control_ros import CommandClient
+from dual_sharpa_wave.joints import SIDES, load_limits, positive
+from dual_sharpa_wave.motion.profiles import Waveform, WaveSequence, axis_indices
+from dual_sharpa_wave.motion.client import CommandClient
 
 
 def parser_for(kind):

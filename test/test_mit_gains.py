@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from dual_sharpa_wave.mit_gains import GainTransition, BASE_KP, BASE_KD, scaled_gains
-from dual_sharpa_wave import sharpa_sdk_hand as sdk_module
+from dual_sharpa_wave.driver import sharpa_sdk_hand as sdk_module
 
 
 def test_fixed_baseline_matches_saved_tuning():
@@ -212,7 +212,7 @@ def test_gain_service_over_dds(hand, fake_sdk, monkeypatch, write_delay):
     from rclpy.node import Node
     from rclpy.parameter import Parameter
     from dual_sharpa_wave.srv import MitGains
-    from dual_sharpa_wave import hand_node
+    from dual_sharpa_wave.driver import hand_node
 
     write = fake_sdk.set_parameter
 
@@ -275,7 +275,7 @@ def test_gui_only_writes_on_apply(monkeypatch):
     import tkinter as tk
     from unittest.mock import Mock
     from dual_sharpa_wave.srv import MitGains
-    from dual_sharpa_wave import mit_gains_gui as gui
+    from dual_sharpa_wave.motion import mit_gains_gui as gui
 
     try:
         root = tk.Tk()

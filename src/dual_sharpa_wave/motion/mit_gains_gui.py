@@ -9,8 +9,8 @@ import rclpy
 from rclpy.utilities import remove_ros_args
 from dual_sharpa_wave.srv import MitGains
 
-from .joint_names import joint_names
-from .mit_gains import gains, scaled_gains, PERIOD
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.mit_gains import gains, scaled_gains, PERIOD
 
 
 class GainPanel:

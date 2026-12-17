@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from dual_sharpa_wave.joint_names import joint_names
+from dual_sharpa_wave.joints import joint_names
 
 
 ROOT = Path(__file__).resolve().parents[1]

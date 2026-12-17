@@ -14,7 +14,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import JointState
 from tf2_msgs.msg import TFMessage
 
-from dual_sharpa_wave.joint_names import joint_names
+from dual_sharpa_wave.joints import joint_names
 
 pytestmark = pytest.mark.skipif(os.environ.get('SINGLE_SIDE_ROS_MOCK') != '1',
                                 reason='set SINGLE_SIDE_ROS_MOCK=1 for software mock launch checks')

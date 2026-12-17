@@ -4,7 +4,7 @@ import json
 import math
 from numbers import Real
 
-from .hand_interface import BackendError
+from dual_sharpa_wave.driver.backend import BackendError
 
 
 FS_JOINT_INDICES = (0, 1, 5, 6, 9, 10, 13, 14, 18, 19)

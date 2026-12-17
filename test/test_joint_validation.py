@@ -1,7 +1,7 @@
 import pytest
 
-from dual_sharpa_wave.joint_names import joint_names
-from dual_sharpa_wave.joint_validation import canonical_positions
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.joints import canonical_positions
 
 
 @pytest.mark.parametrize('side', ['left', 'right'])

@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from dual_sharpa_wave import gui_control
-from dual_sharpa_wave.control_model import load_limits
+from dual_sharpa_wave.motion import gui_control
+from dual_sharpa_wave.joints import load_limits
 
 
 @pytest.mark.integration

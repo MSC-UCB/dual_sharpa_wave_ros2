@@ -13,11 +13,11 @@ from rclpy.context import Context
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Image, JointState
 
-from dual_sharpa_wave import hand_node
-from dual_sharpa_wave.hand_interface import BackendError
-from dual_sharpa_wave.sharpa_sdk_hand import SharpaSdkHand
-from dual_sharpa_wave.tactile import TactileCache, from_image, to_image
-from dual_sharpa_wave.tactile_viewer import DisplayData, force_heatmap, parse_args, render
+from dual_sharpa_wave.driver import hand_node
+from dual_sharpa_wave.driver.backend import BackendError
+from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
+from dual_sharpa_wave.tactile.cache import TactileCache, from_image, to_image
+from dual_sharpa_wave.tactile.viewer import DisplayData, force_heatmap, parse_args, render
 
 
 def frame(channel=5, ts=1., value=None):

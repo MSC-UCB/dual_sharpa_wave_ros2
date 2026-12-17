@@ -1,18 +1,12 @@
 """Default pose regression tests with fake IO; no ROS/SDK/device connections."""
-import importlib.util
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'script/move_to_default_pose.py'
-if not SCRIPT.exists():
-    SCRIPT = Path(__file__).with_name('move_to_default_pose.py')
-spec = importlib.util.spec_from_file_location('hand_default_pose', SCRIPT)
-motion = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(motion)
-from dual_sharpa_wave.control_model import load_limits, bounded_positions
+from dual_sharpa_wave.motion import default_pose as motion
+from dual_sharpa_wave.joints import load_limits, bounded_positions
 
 
 def test_zero_within_real_limits_and_preview_no_ros(monkeypatch):

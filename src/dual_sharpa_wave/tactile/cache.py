@@ -10,7 +10,7 @@ import uuid
 
 import numpy as np
 
-from .tactile_contract import INVALID, immutable_array, raw_block
+from dual_sharpa_wave.tactile.contract import INVALID, immutable_array, raw_block
 
 FINGERS = ('pinky', 'ring', 'middle', 'index', 'thumb')
 BLOCKS = ('RAW', 'DEFORM', 'DEFORM3', 'DEFORM3_SE', 'DIST_FORCE')

@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from dual_sharpa_wave.control_model import load_limits
-from dual_sharpa_wave.joint_names import joint_names
-from dual_sharpa_wave.mit_limits import MitLimits, RecoveryDiverged
-from dual_sharpa_wave.sharpa_sdk_hand import SharpaSdkHand
-from dual_sharpa_wave.hand_interface import BackendError
+from dual_sharpa_wave.joints import load_limits
+from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.driver.mit_limits import MitLimits, RecoveryDiverged
+from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
+from dual_sharpa_wave.driver.backend import BackendError
 
 
 @pytest.fixture

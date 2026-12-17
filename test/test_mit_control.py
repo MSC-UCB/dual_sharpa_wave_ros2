@@ -5,9 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from dual_sharpa_wave.hand_interface import BackendError
-from dual_sharpa_wave.mit_control import read_mit_settings
-from dual_sharpa_wave import sharpa_sdk_hand as module
+from dual_sharpa_wave.driver.backend import BackendError
+from dual_sharpa_wave.driver.mit_settings import read_mit_settings
+from dual_sharpa_wave.driver import sharpa_sdk_hand as module
 
 
 @pytest.fixture

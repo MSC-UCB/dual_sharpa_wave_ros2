@@ -12,9 +12,9 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.utilities import remove_ros_args
 
-from .control_model import SIDES, bounded_positions, load_limits, positive
-from .control_ros import CommandClient
-from .joint_names import JOINT_SUFFIXES
+from dual_sharpa_wave.joints import SIDES, bounded_positions, load_limits, positive
+from dual_sharpa_wave.motion.client import CommandClient
+from dual_sharpa_wave.joints import JOINT_SUFFIXES
 
 
 class ControlPanel:

@@ -4,9 +4,8 @@ import struct
 
 import pytest
 
-from dual_sharpa_wave.control_model import (
-    SIDES, Waveform, WaveSequence, axis_indices, bounded_positions, load_limits,
-)
+from dual_sharpa_wave.joints import SIDES, bounded_positions, load_limits
+from dual_sharpa_wave.motion.profiles import Waveform, WaveSequence, axis_indices
 
 ROOT = Path(__file__).resolve().parents[1]
 

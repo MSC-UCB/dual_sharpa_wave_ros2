@@ -10,9 +10,9 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 
-from dual_sharpa_wave.hand_node import HandNode
+from dual_sharpa_wave.driver.hand_node import HandNode
 from dual_sharpa_wave.qos import hand_qos
-from dual_sharpa_wave import sharpa_sdk_hand
+from dual_sharpa_wave.driver import sharpa_sdk_hand
 
 
 @pytest.mark.integration

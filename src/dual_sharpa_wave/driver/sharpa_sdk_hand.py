@@ -10,9 +10,9 @@ import json
 import math
 import time
 
-from .hand_interface import BackendError, HandInterface
-from .joint_names import SDK_TO_URDF_INDEX, URDF_TO_SDK_INDEX
-from .joint_validation import validate_positions
+from dual_sharpa_wave.driver.backend import BackendError, HandInterface
+from dual_sharpa_wave.joints import SDK_TO_URDF_INDEX, URDF_TO_SDK_INDEX
+from dual_sharpa_wave.joints import validate_positions
 
 
 def load_sdk():
@@ -47,7 +47,7 @@ class SharpaSdkHand(HandInterface):
             raise ValueError('control_mode must be position or mit')
         self.control_mode = control_mode
         self.mit_settings = None
-        from .mit_gains import scaled_gains
+        from dual_sharpa_wave.mit_gains import scaled_gains
         if (mit_kp_ratio is None) != (mit_kd_ratio is None):
             raise ValueError('Provide both startup Kp and Kd ratios')
         self._startup_gains = (None if mit_kp_ratio is None
@@ -63,12 +63,12 @@ class SharpaSdkHand(HandInterface):
                                 ('command_timeout_sec', self._command_timeout)):
                 if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                     raise ValueError(f'MIT requires finite positive {name}')
-            from .mit_limits import MitLimits
-            from .joint_names import joint_names
+            from dual_sharpa_wave.driver.mit_limits import MitLimits
+            from dual_sharpa_wave.joints import joint_names
             if joint_limits is None:
                 from pathlib import Path
                 from ament_index_python.packages import get_package_share_directory
-                from .control_model import load_limits
+                from dual_sharpa_wave.joints import load_limits
                 joint_limits = load_limits(Path(get_package_share_directory('dual_sharpa_wave')))[side]
             self.mit_limits = MitLimits(joint_limits, joint_names(side), joint_limit_tolerance_deg,
                                         recovery_worsening_deg, recovery_worsening_sec)
@@ -88,7 +88,7 @@ class SharpaSdkHand(HandInterface):
         self._stamp_clock = stamp_clock
         self._tactile = None
         if tactile_enabled:
-            from .tactile import channels
+            from dual_sharpa_wave.tactile.cache import channels
             channels(side)  # Validate before any SDK connection is attempted.
 
     @staticmethod
@@ -121,7 +121,7 @@ class SharpaSdkHand(HandInterface):
             if self._hand is None:
                 raise BackendError(f'connect returned no hand for {self.serial_number}')
             if self._tactile_enabled:
-                from .tactile import TactileCache
+                from dual_sharpa_wave.tactile.cache import TactileCache
                 info = self._hand.get_device_info()
                 expected = sdk.HandSide.LEFT if self.side == 'left' else sdk.HandSide.RIGHT
                 if info.hand_side != expected:
@@ -133,7 +133,7 @@ class SharpaSdkHand(HandInterface):
                 self._tactile = TactileCache(self.side, self._stamp_clock)
                 self._hand.set_tactile_callback(self._tactile.receive)
             if self.control_mode == 'mit' and not self.read_only:
-                from .mit_control import read_mit_settings
+                from dual_sharpa_wave.driver.mit_settings import read_mit_settings
                 self.mit_settings = read_mit_settings(self._hand)
                 if self._startup_gains is not None:
                     if self.mit_settings['torque_source'] != 0:
@@ -228,7 +228,7 @@ class SharpaSdkHand(HandInterface):
             raise BackendError('Gain adjustment currently supports current-based MIT only')
 
     def _canonical_gains(self, settings):
-        from .mit_control import _gain
+        from dual_sharpa_wave.driver.mit_settings import _gain
         result = []
         for key in ('mit_kp', 'mit_kd'):
             value = _gain(settings.get(key), key, (22,))
@@ -237,7 +237,7 @@ class SharpaSdkHand(HandInterface):
         return tuple(result)
 
     def read_mit_gains(self):
-        from .mit_control import read_mit_settings
+        from dual_sharpa_wave.driver.mit_settings import read_mit_settings
         self._require_started()
         self.mit_settings = read_mit_settings(self._hand)
         if self.mit_settings['torque_source'] != 0:
@@ -245,7 +245,7 @@ class SharpaSdkHand(HandInterface):
         return self._canonical_gains(self.mit_settings)
 
     def write_mit_gains(self, kp, kd):
-        from .mit_gains import gains
+        from dual_sharpa_wave.mit_gains import gains
         kp, kd = gains(kp), gains(kd)
         self.require_gain_write()
         return self._write_gain_parameters(kp, kd)
@@ -257,7 +257,7 @@ class SharpaSdkHand(HandInterface):
 
     def _write_gain_parameters(self, kp, kd):
         """Shared startup/runtime transaction; caller checks mode and write access."""
-        from .mit_control import _read
+        from dual_sharpa_wave.driver.mit_settings import _read
         payload = {key: [values[i] for i in SDK_TO_URDF_INDEX]
                    for key, values in (('mit_kp', kp), ('mit_kd', kd))}
         # Parameter failures stop the gain transition, not the existing driver.

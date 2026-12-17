@@ -16,12 +16,12 @@ from rclpy.parameter import Parameter
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.serialization import serialize_message, deserialize_message
 
-from dual_sharpa_wave import hand_node
+from dual_sharpa_wave.driver import hand_node
 from dual_sharpa_wave.msg import TactileFrame
-from dual_sharpa_wave.tactile import TactileCache, FINGERS
-from dual_sharpa_wave.tactile_contract import (
+from dual_sharpa_wave.tactile.cache import TactileCache, FINGERS
+from dual_sharpa_wave.tactile.contract import (
     MISSING, VALID, EMPTY, INVALID, MAX_VALUES, raw_block, to_frame_message)
-from dual_sharpa_wave.tactile_capture import FingerSummary, parse_args
+from dual_sharpa_wave.tactile.capture import FingerSummary, parse_args
 
 
 def payload(channel=0, ident=1, ts=1., value=1.):
@@ -278,7 +278,7 @@ def test_disabled_tactile_creates_no_frame_publishers(monkeypatch):
 
 
 def test_recorder_has_only_subscriptions_and_reports_no_data(monkeypatch, tmp_path):
-    from dual_sharpa_wave import tactile_capture
+    from dual_sharpa_wave.tactile import capture as tactile_capture
     import builtins
     original_import = builtins.__import__
     def guarded_import(name, *args, **kwargs):
@@ -306,7 +306,7 @@ def test_recorder_has_only_subscriptions_and_reports_no_data(monkeypatch, tmp_pa
 
 
 def test_missing_message_support_fails_before_backend_creation(monkeypatch):
-    from dual_sharpa_wave import tactile_contract
+    from dual_sharpa_wave.tactile import contract as tactile_contract
     ctx = Context()
     rclpy.init(context=ctx, domain_id=176)
     backend_factory = Mock()
@@ -327,7 +327,7 @@ def test_missing_message_support_fails_before_backend_creation(monkeypatch):
 def test_type_support_errors_include_build_instruction(monkeypatch, kind):
     from rclpy import type_support
     from rclpy.exceptions import NoTypeSupportImportedException
-    from dual_sharpa_wave.tactile_contract import message_type
+    from dual_sharpa_wave.tactile.contract import message_type
     def unavailable(_):
         raise ImportError('missing library') if kind == 'import' else NoTypeSupportImportedException()
     monkeypatch.setattr(type_support, 'check_for_type_support', unavailable)

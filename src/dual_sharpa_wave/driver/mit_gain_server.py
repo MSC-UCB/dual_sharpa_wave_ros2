@@ -2,7 +2,7 @@
 
 from dual_sharpa_wave.srv import MitGains
 
-from .mit_gains import GainTransition, PERIOD
+from dual_sharpa_wave.mit_gains import GainTransition, PERIOD
 
 
 class MitGainServer:

@@ -414,12 +414,12 @@ hands were verified.
 
 ## Joint order
 
-`dual_sharpa_wave/joint_names.py` is the single source of truth for canonical joint order. Each hand has 22 revolute joints. The SDK adapter converts between SDK order and ROS order and converts SDK degree feedback to radians.
+`src/dual_sharpa_wave/joints.py` is the single source of truth for canonical joint order. Each hand has 22 revolute joints. The SDK adapter converts between SDK order and ROS order and converts SDK degree feedback to radians.
 
 For the full joint list and model information, see:
 
 - [third_party/sharpa_models/README.md](third_party/sharpa_models/README.md)
-- [dual_sharpa_wave/joint_names.py](dual_sharpa_wave/joint_names.py)
+- [src/dual_sharpa_wave/joints.py](src/dual_sharpa_wave/joints.py)
 
 ## RViz preview
 
@@ -433,9 +433,9 @@ RViz is only a model preview. It is not a physics simulator or a CRX flange cali
 
 ## Related files
 
-- `dual_sharpa_wave/hand_node.py`: ROS node and backend scheduling.
-- `dual_sharpa_wave/mock_hand.py`: mock backend.
-- `dual_sharpa_wave/sharpa_sdk_hand.py`: Sharpa SDK adapter.
+- `src/dual_sharpa_wave/driver/hand_node.py`: ROS node and backend scheduling.
+- `src/dual_sharpa_wave/driver/mock_hand.py`: mock backend.
+- `src/dual_sharpa_wave/driver/sharpa_sdk_hand.py`: Sharpa SDK adapter.
 - `launch/dual_sharpa.launch.py`: unified mock/hardware launch file; switch with `backend:=mock` or `backend:=sharpa_sdk`.
 - `config/dual_sharpa_mit.yaml`: default hardware MIT serials and parameters.
 - `config/dual_sharpa_hardware.yaml`: explicit legacy POSITION configuration.

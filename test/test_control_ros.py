@@ -6,9 +6,9 @@ from rclpy.context import Context
 import rclpy
 from sensor_msgs.msg import JointState
 
-from dual_sharpa_wave import control_ros
-from dual_sharpa_wave.control_model import load_limits
-from dual_sharpa_wave.joint_names import joint_names
+from dual_sharpa_wave.motion import client as control_ros
+from dual_sharpa_wave.joints import load_limits
+from dual_sharpa_wave.joints import joint_names
 
 
 @pytest.fixture

@@ -2,19 +2,10 @@
 
 from dataclasses import dataclass
 import math
-from pathlib import Path
-import xml.etree.ElementTree as ET
 
-from .joint_names import JOINT_SUFFIXES, joint_names
-from .joint_validation import bounded_joint_positions, validate_positions
-
-SIDES = ('left', 'right')
-
-
-def positive(value, name, *, allow_zero=False):
-    if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
-        raise ValueError(f'{name} must be finite and {"nonnegative" if allow_zero else "positive"}')
-    return value
+from dual_sharpa_wave.joints import (
+    JOINT_COUNT, JOINT_SUFFIXES, SIDES, bounded_positions, joint_names, positive, validate_positions,
+)
 
 
 def axis_indices(text):
@@ -22,26 +13,6 @@ def axis_indices(text):
     if not axes or len(set(axes)) != len(axes) or any(a not in JOINT_SUFFIXES for a in axes):
         raise ValueError('axes must be distinct joint suffixes: ' + ','.join(JOINT_SUFFIXES))
     return tuple(JOINT_SUFFIXES.index(a) for a in axes)
-
-
-def load_limits(share: Path):
-    limits = {}
-    for side in SIDES:
-        root = ET.parse(share / 'urdf' / f'{side}_sharpa_wave_with_flange.urdf').getroot()
-        joints = {j.get('name'): j for j in root.findall('joint')}
-        bounds = []
-        for name in joint_names(side):
-            limit = joints[name].find('limit')
-            lo, hi = float(limit.get('lower')), float(limit.get('upper'))
-            if not math.isfinite(lo) or not math.isfinite(hi) or lo >= hi:
-                raise ValueError(f'invalid model limits: {name}')
-            bounds.append((lo, hi))
-        limits[side] = tuple(bounds)
-    return limits
-
-
-def bounded_positions(side, positions, limits):
-    return bounded_joint_positions(positions, limits[side], joint_names(side))
 
 
 @dataclass(frozen=True)
@@ -92,7 +63,7 @@ class WaveSequence:
 
     def __init__(self, baseline, limits, axes, waveform, *, repeat=1, gap=0.25,
                  settle_timeout=10.0, tolerance=0.02):
-        if not axes or len(set(axes)) != len(axes) or any(i not in range(22) for i in axes):
+        if not axes or len(set(axes)) != len(axes) or any(i not in range(JOINT_COUNT) for i in axes):
             raise ValueError('invalid or duplicate axes')
         if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
             raise ValueError('repeat must be a positive integer')

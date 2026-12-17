@@ -6,9 +6,9 @@ from rclpy.context import Context
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
 
-from dual_sharpa_wave import hand_node
-from dual_sharpa_wave.hand_interface import BackendError
-from dual_sharpa_wave.sharpa_sdk_hand import SharpaSdkHand
+from dual_sharpa_wave.driver import hand_node
+from dual_sharpa_wave.driver.backend import BackendError
+from dual_sharpa_wave.driver.sharpa_sdk_hand import SharpaSdkHand
 
 
 @pytest.fixture
@@ -148,7 +148,7 @@ def test_real_hardware_adapter_with_fake_sdk_uses_shared_ros_node(context, monke
 
 
 def test_mit_node_with_fake_sdk_gains_commands_and_timeout(context, monkeypatch, fake_sdk):
-    from dual_sharpa_wave import sharpa_sdk_hand
+    from dual_sharpa_wave.driver import sharpa_sdk_hand
     fake_sdk.degrees = [0.0] * 22
     monkeypatch.setattr(sharpa_sdk_hand, 'load_sdk', lambda: fake_sdk)
     settings = dict(backend='sharpa_sdk', serial_number='LEFT-SERIAL',

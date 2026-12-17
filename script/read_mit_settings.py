@@ -7,8 +7,8 @@ import math
 from pathlib import Path
 import time
 
-from dual_sharpa_wave.mit_control import read_mit_settings
-from dual_sharpa_wave.sharpa_sdk_hand import load_sdk
+from dual_sharpa_wave.driver.mit_settings import read_mit_settings
+from dual_sharpa_wave.driver.sharpa_sdk_hand import load_sdk
 
 
 def main():

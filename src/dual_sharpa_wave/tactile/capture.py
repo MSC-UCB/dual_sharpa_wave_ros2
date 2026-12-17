@@ -10,8 +10,8 @@ import time
 
 import numpy as np
 
-from .tactile import FINGERS
-from .tactile_contract import MISSING, VALID, EMPTY, INVALID, message_type
+from dual_sharpa_wave.tactile.cache import FINGERS
+from dual_sharpa_wave.tactile.contract import MISSING, VALID, EMPTY, INVALID, message_type
 
 STATUS_NAMES = {MISSING: 'missing', VALID: 'valid', EMPTY: 'empty', INVALID: 'invalid'}
 

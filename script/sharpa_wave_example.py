@@ -17,8 +17,8 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.utilities import remove_ros_args
 
-from dual_sharpa_wave.control_model import SIDES, bounded_positions, load_limits, positive
-from dual_sharpa_wave.control_ros import CommandClient
+from dual_sharpa_wave.joints import SIDES, bounded_positions, load_limits, positive
+from dual_sharpa_wave.motion.client import CommandClient
 
 
 # Same joint ranges and skipped MCP joints as sharpa_test/sharpa_wave_example.py.

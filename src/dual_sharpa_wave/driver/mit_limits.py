@@ -2,7 +2,7 @@
 
 import math
 
-from .joint_validation import validate_positions
+from dual_sharpa_wave.joints import validate_positions
 
 
 class RecoveryDiverged(RuntimeError):

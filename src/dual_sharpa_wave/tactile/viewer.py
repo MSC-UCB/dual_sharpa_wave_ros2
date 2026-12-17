@@ -11,7 +11,7 @@ import time
 import cv2
 import numpy as np
 
-from .tactile import BLOCKS, FINGERS, from_image
+from dual_sharpa_wave.tactile.cache import BLOCKS, FINGERS, from_image
 
 WINDOW = 'Sharpa tactile | ROS subscriber'
 TILE_W, IMAGE_H, ROW_H = 240, 130, 188

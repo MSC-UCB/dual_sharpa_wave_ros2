@@ -2,8 +2,8 @@
 
 from collections.abc import Sequence
 
-from .hand_interface import BackendError, HandInterface
-from .joint_validation import validate_positions
+from dual_sharpa_wave.driver.backend import BackendError, HandInterface
+from dual_sharpa_wave.joints import validate_positions
 
 
 class MockHand(HandInterface):

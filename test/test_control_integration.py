@@ -15,7 +15,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 import yaml
 
-from dual_sharpa_wave.joint_names import joint_names
+from dual_sharpa_wave.joints import joint_names
 from dual_sharpa_wave.qos import hand_qos
 
 
