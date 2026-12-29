@@ -61,11 +61,12 @@ def _hand_actions(context, backend: str, config: Path):
         input_rate = LaunchConfiguration('input_rate_hz', default='').perform(context)
         if input_rate:
             overrides['input_rate_hz'] = float(input_rate)
-        feedforward = LaunchConfiguration('mit_feedforward', default='').perform(context)
-        if feedforward not in ('', 'true', 'false'):
-            raise ValueError('mit_feedforward must be true or false')
-        if feedforward:
-            overrides['mit_feedforward'] = feedforward == 'true'
+        for argument, name in (('mit_feedforward', 'mit_feedforward'), ('friction_ff', 'friction_ff.enabled')):
+            value = LaunchConfiguration(argument, default='').perform(context)
+            if value not in ('', 'true', 'false'):
+                raise ValueError(f'{argument} must be true or false')
+            if value:
+                overrides[name] = value == 'true'
         actions.append(Node(
             package='dual_sharpa_wave',
             executable='hand_node',
@@ -187,6 +188,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'mit_feedforward', default_value='', choices=['', 'true', 'false'],
             description='Accept velocity and torque feedforward in MIT; blank uses YAML (default false)',
+        ),
+        DeclareLaunchArgument(
+            'friction_ff', default_value='', choices=['', 'true', 'false'],
+            description='Add the friction torques from the YAML in MIT; blank uses YAML (default false)',
         ),
         DeclareLaunchArgument(
             'read_only', default_value='false', choices=['true', 'false'],

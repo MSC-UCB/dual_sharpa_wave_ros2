@@ -159,6 +159,8 @@ def send_sequence(node, recorder, opts, axes, wave):
                 raise ValueError(f'{side}: the driver already sends velocity while interpolating')
             if not settings.get('mit_feedforward'):
                 raise ValueError(f'{side}: start the driver with mit_feedforward:=true')
+            if opts.friction_ff and settings.get('friction_ff', {}).get('enabled'):
+                raise ValueError(f'{side}: the driver already adds friction torque')
             if opts.friction_ff > settings['mit_max_torque_ff']:
                 raise ValueError(f'{side}: friction-ff exceeds driver mit_max_torque_ff')
     recorder.start()

@@ -7,7 +7,7 @@ import sys
 import time
 import uuid
 
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
@@ -16,10 +16,11 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
 from dual_sharpa_wave.driver.backend import HandInterface
-from dual_sharpa_wave.joints import joint_names
+from dual_sharpa_wave.joints import JOINT_SUFFIXES, joint_names
 from dual_sharpa_wave.joints import canonical_positions, validate_positions
 from dual_sharpa_wave.driver.mock_hand import MockHand
 from dual_sharpa_wave.qos import hand_qos
+from .friction import FrictionFeedforward
 from .gate import CommandGate
 
 
@@ -88,6 +89,7 @@ class HandNode(Node):
                 for name, value in defaults.items()
             }
             self.names = joint_names(self.settings['side'])
+            self._friction = self._declare_friction()
             for key in (
                 'publish_rate_hz', 'command_timeout_sec',
                 'speed_coeff', 'current_coeff', 'tactile_publish_rate_hz',
@@ -124,6 +126,7 @@ class HandNode(Node):
             if self.settings['mit_feedforward'] and (
                     self.settings['control_mode'] != 'mit' or self.settings['backend'] != 'sharpa_sdk'):
                 raise ValueError('mit_feedforward requires sharpa_sdk and control_mode=mit')
+            self._validate_friction(self._friction)
             # Fail before connecting hardware when generated interfaces are missing.
             if self.settings['tactile_enabled']:
                 from dual_sharpa_wave.tactile.contract import message_type
@@ -135,8 +138,11 @@ class HandNode(Node):
                 self.get_logger().warning(
                     '180 Hz changes persistent tactile settings. After stopping, restart read-only '
                     'with tactile enabled and tactile_cuda_180:=false to restore 30 Hz.')
-            self._backend.start()
             self.hardware = self.settings['backend'] == 'sharpa_sdk'
+            self._send_friction()
+            self._backend.start()
+            self.add_on_set_parameters_callback(self._check_parameters)
+            self.add_post_set_parameters_callback(self._apply_parameters)
             self.gate = self._backend.gate if self.hardware else CommandGate()
             self.gate.max_age = self.settings['command_max_age_sec']
             if self.hardware and self.settings['control_mode'] == 'mit' and not self.settings['read_only']:
@@ -186,6 +192,70 @@ class HandNode(Node):
         except BaseException:
             self.destroy_node()
             raise
+
+    def _declare_friction(self):
+        """The only parameters that can change while the node runs."""
+        def declare(name, value, text):
+            return self.declare_parameter(name, value, ParameterDescriptor(description=text)).value
+        values = {
+            'friction_ff.enabled': declare(
+                'friction_ff.enabled', False, 'Add friction feedforward torque in MIT'),
+            'friction_ff.reversal_travel_deg': declare(
+                'friction_ff.reversal_travel_deg', .5,
+                'Degrees the target moves back before the torque has fully reversed'),
+        }
+        for joint in JOINT_SUFFIXES:
+            for sign, motion in (('positive', 'increasing'), ('negative', 'decreasing')):
+                name = f'friction_ff.{joint}.{sign}'
+                values[name] = declare(name, 0.0, f'Torque magnitude in Nm for {motion} position')
+        return values
+
+    @staticmethod
+    def _friction_values(values):
+        positive, negative = ([values[f'friction_ff.{joint}.{sign}'] for joint in JOINT_SUFFIXES]
+                              for sign in ('positive', 'negative'))
+        return positive, negative, math.radians(values['friction_ff.reversal_travel_deg'])
+
+    def _validate_friction(self, values):
+        """Check stored torques even while disabled, so that enabling them later cannot fail."""
+        FrictionFeedforward(self.names, self.settings['mit_max_torque_ff']).configure(
+            *self._friction_values(values))
+        if values['friction_ff.enabled'] and (
+                self.settings['control_mode'] != 'mit' or not self.settings['input_rate_hz']):
+            raise ValueError('friction_ff.enabled requires control_mode=mit and input_rate_hz above 0')
+
+    def _send_friction(self):
+        if self.hardware:
+            positive, negative, travel = self._friction_values(self._friction)
+            if not self._friction['friction_ff.enabled']:
+                positive = negative = [0.0] * len(self.names)
+            self._backend.set_friction(positive, negative, travel)
+        self.settings['friction_ff'] = self._friction_summary()
+
+    def _friction_summary(self):
+        values = self._friction
+        torques = {joint: [values[f'friction_ff.{joint}.{sign}'] for sign in ('positive', 'negative')]
+                   for joint in JOINT_SUFFIXES}
+        return dict(enabled=values['friction_ff.enabled'],
+                    reversal_travel_deg=values['friction_ff.reversal_travel_deg'],
+                    torque={joint: pair for joint, pair in torques.items() if any(pair)})
+
+    def _check_parameters(self, parameters):
+        changes = {p.name: p.value for p in parameters if p.name in self._friction}
+        try:
+            if changes:
+                self._validate_friction({**self._friction, **changes})
+        except ValueError as error:
+            return SetParametersResult(successful=False, reason=str(error))
+        return SetParametersResult(successful=True)
+
+    def _apply_parameters(self, parameters):
+        changes = {p.name: p.value for p in parameters if p.name in self._friction}
+        if not changes:
+            return
+        self._friction.update(changes)
+        self._send_friction()
+        self.get_logger().info(f'Friction feedforward: {self.settings["friction_ff"]}')
 
     def _warn(self, category: str, message: str) -> None:
         now = time.monotonic()

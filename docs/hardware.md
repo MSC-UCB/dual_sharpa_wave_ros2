@@ -14,6 +14,7 @@ only for the hardware driver or the standalone settings reader.
 | `input_rate_hz:=30` | Rate of the command sender. Hardware configurations default to 30. See [interpolation](#target-interpolation). `0` writes each command directly |
 | `config_file:=/absolute/path.yaml` | Uses the specified file. Explicit mode, rate and ratio overrides take precedence. Keep interpolation disabled for MIT |
 | `mit_feedforward:=true` | Accepts velocity and torque feedforward in MIT. Off by default. See [command rules](#command-rules) |
+| `friction_ff:=true` | Adds the friction torques from the YAML in MIT. Off by default. See [friction feedforward](#friction-feedforward) |
 | `read_only:=true` | Suppresses motion subscription, mode, source, gains and coefficient writes. Set explicitly at launch |
 | `hands:=left`, `right`, `both` | Dual launch selection. Single launch maps `prefix:=left_` or `right_` onto the same path |
 | `use_rviz:=true` | Starts a model preview for the selected hands |
@@ -106,6 +107,36 @@ With `input_rate_hz` above 0, a thread sends linearly interpolated targets at
   `command_torque`. `driver_status` reports loop timing under `stream`.
 - [interpolator.py](../src/dual_sharpa_wave/driver/interpolator.py) needs no ROS or
   SDK, so a simulation can apply the same path.
+
+## Friction feedforward
+
+In MIT with interpolation, the driver can add a constant torque along each joint's
+direction of travel. It uses only the target, never the measured pose, so it
+cannot start an oscillation by itself. `mit_feedforward` is not needed.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `friction_ff.enabled` | `false` | Turns the torque on |
+| `friction_ff.reversal_travel_deg` | 0.5 | Degrees the target must move back before the torque has fully reversed. Raise it for a jittery sender |
+| `friction_ff.<joint>.positive` | 0 | Torque in Nm while the position increases, such as `friction_ff.index_PIP.positive` |
+| `friction_ff.<joint>.negative` | 0 | Torque magnitude in Nm while the position decreases |
+
+Set them in the [MIT YAML](../config/dual_sharpa_mit.yaml) or while the driver runs:
+
+```bash
+ros2 param set /sharpa/left_hand/hand_node friction_ff.enabled true
+ros2 param set /sharpa/left_hand/hand_node friction_ff.index_PIP.negative 0.07
+```
+
+- Changes apply at once, also to a held target, and are lost when the driver stops.
+  All other driver parameters are fixed at startup. Gains have their own service.
+- A torque above `mit_max_torque_ff` is refused. The sum with torque from the
+  commands is limited to the same value.
+- Keep each torque below the measured friction. Above it the finger can creep.
+- A target at rest keeps its torque, which also adds to a contact force. It is
+  cleared when the command stream goes idle.
+- `driver_status` lists the active values under `settings.friction_ff`. The total
+  torque sent is `command_torque` in `joint_sample`.
 
 ## Gains and troubleshooting
 

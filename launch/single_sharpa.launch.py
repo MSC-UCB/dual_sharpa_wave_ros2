@@ -13,7 +13,8 @@ def _single(context):
         raise ValueError('prefix must be left_ or right_')
     arguments = {name: LaunchConfiguration(name).perform(context) for name in (
         'backend', 'control_mode', 'config_file', 'publish_rate_hz',
-        'mit_kp_ratio', 'mit_kd_ratio', 'input_rate_hz', 'mit_feedforward', 'read_only', 'tactile_cuda_180', 'use_rviz')}
+        'mit_kp_ratio', 'mit_kd_ratio', 'input_rate_hz', 'mit_feedforward', 'friction_ff',
+        'read_only', 'tactile_cuda_180', 'use_rviz')}
     arguments['hands'] = prefix[:-1]
     return [GroupAction([IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([
@@ -34,6 +35,7 @@ def generate_launch_description():
         DeclareLaunchArgument('mit_kd_ratio', default_value=''),
         DeclareLaunchArgument('input_rate_hz', default_value=''),
         DeclareLaunchArgument('mit_feedforward', default_value='', choices=['', 'true', 'false']),
+        DeclareLaunchArgument('friction_ff', default_value='', choices=['', 'true', 'false']),
         DeclareLaunchArgument('read_only', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('tactile_cuda_180', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('use_rviz', default_value='false', choices=['true', 'false']),

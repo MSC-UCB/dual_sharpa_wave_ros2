@@ -26,7 +26,8 @@ changes the reference abruptly and must fit the hardware step budget.
 With a driver started with `mit_feedforward:=true`, `--velocity-ff` adds the
 target velocity. `--friction-ff 0.04` adds a constant torque in Nm along the
 target velocity, smoothed near zero by `--friction-speed` (rad/s). Keep it below
-the measured friction. Neither works with a step profile.
+the measured friction. Neither works with a step profile. The driver can add
+friction torque itself, see [friction feedforward](hardware.md#friction-feedforward).
 
 **These older entry points send immediately.** They default to both hands.
 The following examples are for mock testing from the workspace root.

@@ -17,6 +17,7 @@ from dual_sharpa_wave.joints import SDK_TO_URDF_INDEX, URDF_TO_SDK_INDEX
 from dual_sharpa_wave.joints import (
     JOINT_COUNT, bounded_joint_positions, joint_names, load_limits, positive, validate_positions,
 )
+from .friction import FrictionFeedforward
 from .gate import CommandGate, SampleTracker
 from .interpolator import LinearInterpolator
 from .sdk_config import connect_options, sdk_metadata, verify_tactile
@@ -93,6 +94,8 @@ class SharpaSdkHand(HandInterface):
             raise ValueError('mit_feedforward requires control_mode=mit')
         # Last target submitted with nonzero feedforward. The device holds it until cleared.
         self._feedforward_target = None
+        # Zero until set_friction. The stream adds it to any torque from the commands.
+        self._friction = FrictionFeedforward(self.names, self._max_torque_ff)
         self.mit_limits = None
         if control_mode == 'mit' and not read_only:
             if interpolation:
@@ -243,6 +246,18 @@ class SharpaSdkHand(HandInterface):
         if command and self._faulted:
             raise BackendError('Hardware fault latched; restart the hand node before resuming')
 
+    @locked
+    def set_friction(self, positive, negative, travel_rad):
+        """Apply at once, also while moving. Keeps the direction found so far."""
+        if (any(positive) or any(negative)) and (self.control_mode != 'mit' or not self.streaming):
+            raise ValueError('friction feedforward requires MIT and input_rate_hz above 0')
+        self._friction.configure(positive, negative, travel_rad)
+        if self._path.active:
+            # A held target is not rewritten by itself, so refresh the torque on the device.
+            self._streaming_now = True
+            if self._loop is not None:
+                self._loop.wake()
+
     @property
     def available(self):
         return self._started and not self._faulted
@@ -355,6 +370,7 @@ class SharpaSdkHand(HandInterface):
         zeros = [0.0] * JOINT_COUNT
         if takeover:
             self._path.reset(origin, zeros, now)
+            self._friction.reset(origin)
         self._path.add(target, torques or zeros, due, now)
         self.gate.previous = target
         self.gate.last_at = now
@@ -375,6 +391,9 @@ class SharpaSdkHand(HandInterface):
                 return False
             position, velocity, torque, done = self._path.step(self._clock())
             if self.control_mode == 'mit':
+                cap = self._max_torque_ff
+                torque = [min(cap, max(-cap, a + b))
+                          for a, b in zip(torque, self._friction.step(position))]
                 self._write_mit(position, velocity, torque)
             else:
                 velocity = torque = None

@@ -21,6 +21,13 @@
     mit_start_tolerance_rad: 0.1
     mit_feedforward: false  # true accepts JointState velocity and effort
     mit_max_torque_ff: 0.1  # Nm per joint; larger requests are rejected
+    friction_ff:  # driver-side friction torque; change at runtime with ros2 param set
+      enabled: false
+      reversal_travel_deg: 0.5  # target travel back until the torque has fully reversed
+      # Nm for increasing (positive) and decreasing (negative) position. Unlisted joints use 0.
+      # Below the friction measured on this hand on 2026-12-28.
+      index_MCP_FE: {positive: 0.025, negative: 0.08}
+      index_PIP: {positive: 0.04, negative: 0.065}
     joint_limit_tolerance_deg: 5.0
     recovery_worsening_deg: 0.5
     recovery_worsening_sec: 0.2
@@ -45,6 +52,10 @@
     mit_start_tolerance_rad: 0.1
     mit_feedforward: false  # true accepts JointState velocity and effort
     mit_max_torque_ff: 0.1  # Nm per joint; larger requests are rejected
+    friction_ff:  # driver-side friction torque; change at runtime with ros2 param set
+      enabled: false
+      reversal_travel_deg: 0.5  # target travel back until the torque has fully reversed
+      # Nm for increasing (positive) and decreasing (negative) position. Unlisted joints use 0.
     joint_limit_tolerance_deg: 5.0
     recovery_worsening_deg: 0.5
     recovery_worsening_sec: 0.2

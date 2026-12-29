@@ -93,6 +93,15 @@ def test_gain_ratio_override_reaches_both_nodes(monkeypatch):
     assert all(action['parameters'][1]['mit_kd_ratio'] == .8 for action in actions)
 
 
+@pytest.mark.parametrize('value,expected', [('true', True), ('false', False), ('', None)])
+def test_friction_argument_overrides_yaml_only_when_given(monkeypatch, value, expected):
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(publish_rate_hz='', friction_ff=value)
+    monkeypatch.setattr(launch_file, 'Node', lambda **kwargs: kwargs)
+    actions = launch_file._hand_actions(ctx, 'sharpa_sdk', LAUNCH_PATH.parents[1] / 'config/dual_sharpa_mit.yaml')
+    assert all(action['parameters'][1].get('friction_ff.enabled') is expected for action in actions)
+
+
 @pytest.mark.parametrize('backend,mode,filename', [
     ('sharpa_sdk', '', 'dual_sharpa_mit.yaml'),
     ('sharpa_sdk', 'position', 'dual_sharpa_hardware.yaml'),
