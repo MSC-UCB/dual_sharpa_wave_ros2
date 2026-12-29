@@ -58,6 +58,14 @@ def _hand_actions(context, backend: str, config: Path):
             ratio = LaunchConfiguration(name, default='').perform(context)
             if ratio:
                 overrides[name] = float(ratio)
+        input_rate = LaunchConfiguration('input_rate_hz', default='').perform(context)
+        if input_rate:
+            overrides['input_rate_hz'] = float(input_rate)
+        feedforward = LaunchConfiguration('mit_feedforward', default='').perform(context)
+        if feedforward not in ('', 'true', 'false'):
+            raise ValueError('mit_feedforward must be true or false')
+        if feedforward:
+            overrides['mit_feedforward'] = feedforward == 'true'
         actions.append(Node(
             package='dual_sharpa_wave',
             executable='hand_node',
@@ -171,6 +179,14 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'mit_kd_ratio', default_value='',
             description='Startup Kd multiplier for both hands; blank uses YAML (default 0.6)',
+        ),
+        DeclareLaunchArgument(
+            'input_rate_hz', default_value='',
+            description='Rate of the command sender for 500 Hz interpolation; 0 writes commands directly',
+        ),
+        DeclareLaunchArgument(
+            'mit_feedforward', default_value='', choices=['', 'true', 'false'],
+            description='Accept velocity and torque feedforward in MIT; blank uses YAML (default false)',
         ),
         DeclareLaunchArgument(
             'read_only', default_value='false', choices=['true', 'false'],

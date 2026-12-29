@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -37,6 +38,11 @@ def parser_for(kind):
         )
         parser.add_argument('--replay', help='Existing run directory or legacy index_pip.csv')
         parser.add_argument('--profile', choices=['cosine', 'sine', 'step'], default='cosine')
+        parser.add_argument('--velocity-ff', action='store_true', help='Send target velocity (MIT)')
+        parser.add_argument('--friction-ff', type=float, default=0.0,
+                            help='Coulomb torque in Nm along the target velocity (MIT)')
+        parser.add_argument('--friction-speed', type=float, default=0.02,
+                            help='Speed in rad/s that smooths the friction sign change')
     if not example:
         parser.add_argument(
             '--axes', default='index_PIP' if check else 'thumb_CMC_FE,index_MCP_FE,middle_MCP_FE'
@@ -61,6 +67,21 @@ def parser_for(kind):
     return parser
 
 
+def uses_feedforward(opts):
+    return bool(getattr(opts, 'velocity_ff', False) or getattr(opts, 'friction_ff', 0.0))
+
+
+def feedforward(targets, previous, dt, opts):
+    """Per-side velocity and friction torque from two consecutive targets."""
+    velocities = {s: [(a - b) / dt if dt > 0 else 0.0 for a, b in zip(q, previous[s])]
+                  for s, q in targets.items()}
+    torques = {s: [opts.friction_ff * math.tanh(v / opts.friction_speed) for v in row]
+               for s, row in velocities.items()}
+    if not opts.velocity_ff:
+        velocities = {s: [0.0] * JOINT_COUNT for s in targets}
+    return velocities, torques
+
+
 def prepare(kind, opts):
     for name in ('rate', 'state_timeout', 'wait_timeout', 'tolerance', 'settle_timeout'):
         positive(getattr(opts, name), name)
@@ -71,6 +92,11 @@ def prepare(kind, opts):
     frequency = getattr(opts, 'frequency', 0.25)
     if profile != 'step' and opts.rate < 10 * positive(frequency, 'frequency'):
         raise ValueError('rate must be at least 10 times frequency')
+    if uses_feedforward(opts):
+        positive(opts.friction_ff, 'friction-ff', allow_zero=True)
+        positive(opts.friction_speed, 'friction-speed')
+        if profile == 'step':
+            raise ValueError('feedforward requires a smooth profile')
     if kind == 'example':
         positive(opts.range_scale, 'range scale')
         return [i for i in range(JOINT_COUNT) if i not in SKIP_MOVE_JOINT_INDEX], None
@@ -111,9 +137,10 @@ def send_sequence(node, recorder, opts, axes, wave):
             if (
                 wave.kind == 'step'
                 and settings['backend'] == 'sharpa_sdk'
-                and abs(wave.amplitude) > settings['max_step_rad']
+                and abs(wave.amplitude) > settings[
+                    'max_target_jump_rad' if settings.get('input_rate_hz') else 'max_step_rad']
             ):
-                raise ValueError(f'{side}: requested step exceeds driver max_step_rad')
+                raise ValueError(f'{side}: requested step exceeds the driver step limit')
         seq = WaveSequence(
             node.positions,
             node.limits,
@@ -125,9 +152,18 @@ def send_sequence(node, recorder, opts, axes, wave):
             tolerance=opts.tolerance,
             ramp=0.2 / wave.frequency if wave.kind == 'sine' else 0.0,
         )
+    if uses_feedforward(opts):
+        for side in node.sides:
+            settings = node.status[side]['settings']
+            if opts.velocity_ff and settings.get('input_rate_hz'):
+                raise ValueError(f'{side}: the driver already sends velocity while interpolating')
+            if not settings.get('mit_feedforward'):
+                raise ValueError(f'{side}: start the driver with mit_feedforward:=true')
+            if opts.friction_ff > settings['mit_max_torque_ff']:
+                raise ValueError(f'{side}: friction-ff exceeds driver mit_max_torque_ff')
     recorder.start()
     start = next_tick = time.monotonic()
-    last = None
+    last = previous = None
     while rclpy.ok():
         rclpy.spin_once(node, timeout_sec=max(0.0, min(0.01, next_tick - time.monotonic())))
         node.require_ready()
@@ -142,12 +178,22 @@ def send_sequence(node, recorder, opts, axes, wave):
             continue
         if now - next_tick > min(opts.state_timeout, 0.2):
             raise TimeoutError('Command loop stalled')
-        targets = seq.sample(0.0 if last is None else now - start, node.positions)
+        elapsed = 0.0 if last is None else now - start
+        targets = seq.sample(elapsed, node.positions)
         if targets is None:
             break
-        last = node.send(targets)
+        velocities = torques = None
+        if uses_feedforward(opts):
+            # The first write only takes over the measured pose.
+            earlier, at = (targets, elapsed) if previous is None else previous
+            velocities, torques = feedforward(targets, earlier, elapsed - at, opts)
+            previous = targets, elapsed
+        last = node.send(targets, velocities, torques)
         for side, q in targets.items():
-            recorder.receive(side, 'target', dict(stamp_ns=last, position=q))
+            row = dict(stamp_ns=last, position=q)
+            if velocities is not None:
+                row.update(velocity=velocities[side], effort=torques[side])
+            recorder.receive(side, 'target', row)
         next_tick += 1 / opts.rate
         if next_tick <= now:
             next_tick = now + 1 / opts.rate

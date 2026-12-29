@@ -44,6 +44,10 @@ def create_backend(parameters: dict) -> HandInterface:
             recovery_worsening_sec=parameters['recovery_worsening_sec'],
             max_step_rad=parameters['max_step_rad'],
             feedback_timeout_sec=parameters['feedback_timeout_sec'],
+            mit_feedforward=parameters['mit_feedforward'],
+            mit_max_torque_ff=parameters['mit_max_torque_ff'],
+            **{key: parameters[key] for key in (
+                'input_rate_hz', 'stream_rate_hz', 'max_target_speed', 'max_target_jump_rad')},
         )
     raise ValueError("backend must be 'mock' or 'sharpa_sdk'")
 
@@ -69,6 +73,9 @@ class HandNode(Node):
                 'control_mode': 'position', 'tactile_cuda_180': False,
                 'mit_kp_ratio': 0.6, 'mit_kd_ratio': 0.6,
                 'mit_start_tolerance_rad': 0.1,
+                'mit_feedforward': False, 'mit_max_torque_ff': 0.1,
+                'input_rate_hz': 0.0, 'stream_rate_hz': 500.0, 'stream_allowance_sec': 0.005,
+                'max_target_speed': 5.0, 'max_target_jump_rad': 0.5,
                 'max_step_rad': 0.1, 'feedback_timeout_sec': 0.1, 'command_max_age_sec': 0.2,
                 'joint_limit_tolerance_deg': 5.0,
                 'recovery_worsening_deg': 0.5, 'recovery_worsening_sec': 0.2,
@@ -109,6 +116,14 @@ class HandNode(Node):
                     value = self.settings[name]
                     if not math.isfinite(value) or value <= 0:
                         raise ValueError(f'MIT requires finite positive {name}')
+            for key in ('input_rate_hz', 'stream_allowance_sec'):
+                if not math.isfinite(self.settings[key]) or self.settings[key] < 0:
+                    raise ValueError(f'{key} must be finite and nonnegative')
+            if self.settings['input_rate_hz'] and self.settings['backend'] != 'sharpa_sdk':
+                raise ValueError('input_rate_hz requires sharpa_sdk')
+            if self.settings['mit_feedforward'] and (
+                    self.settings['control_mode'] != 'mit' or self.settings['backend'] != 'sharpa_sdk'):
+                raise ValueError('mit_feedforward requires sharpa_sdk and control_mode=mit')
             # Fail before connecting hardware when generated interfaces are missing.
             if self.settings['tactile_enabled']:
                 from dual_sharpa_wave.tactile.contract import message_type
@@ -226,7 +241,8 @@ class HandNode(Node):
                     last_stamp=self.gate.last_stamp, last_error=self.gate.last_error)
         if self.hardware:
             data.update(device=self._backend.device, sample=self._backend.sample,
-                        gains=self._backend.mit_settings if self._backend.gains_known else None)
+                        gains=self._backend.mit_settings if self._backend.gains_known else None,
+                        stream=self._backend.stream_stats())
         self._status_pub.publish(String(data=json.dumps(data)))
 
     def _event(self, stamp, positions, error='', requested=None):
@@ -249,8 +265,13 @@ class HandNode(Node):
                 raise ValueError('Recovery owns control')
             if self._gain_server and self._gain_server.transition.remaining:
                 raise ValueError('Adjusting gains')
+            feedforward = {}
             if self.settings['control_mode'] == 'mit' and (len(msg.velocity) or len(msg.effort)):
-                raise ValueError('MIT position interface requires empty velocity and effort arrays')
+                if not self.settings['mit_feedforward']:
+                    raise ValueError('MIT position interface requires empty velocity and effort arrays')
+                for key, values in (('velocities', msg.velocity), ('torques', msg.effort)):
+                    if len(values):
+                        feedforward[key] = canonical_positions(msg.name, values, self.names)
             positions = canonical_positions(msg.name, msg.position, self.names)
             if self.hardware and info is not None:
                 # Jazzy MessageInfo lacks publisher_gid. Only accept unambiguous endpoints.
@@ -274,7 +295,17 @@ class HandNode(Node):
                 # Recheck age after the synchronous feedback read.
                 age = (self.get_clock().now().nanoseconds - stamp) * 1e-9
                 deadline = time.monotonic() + self.gate.max_age - age
-            actual = self._backend.set_joint_positions(positions, deadline=deadline)
+            if self.settings['input_rate_hz']:
+                if 'velocities' in feedforward:
+                    raise ValueError('The driver derives velocity while interpolating. Leave velocity empty')
+                # Due one input period after the send time, plus the usual transport delay.
+                age = (self.get_clock().now().nanoseconds - stamp) * 1e-9 if stamp else 0.0
+                due = (time.monotonic() - age + 1 / self.settings['input_rate_hz']
+                       + self.settings['stream_allowance_sec'])
+                actual = self._backend.submit_target(
+                    positions, due=due, deadline=deadline, **feedforward)
+            else:
+                actual = self._backend.set_joint_positions(positions, deadline=deadline, **feedforward)
         except Exception as error:
             self.gate.rejected += 1
             self.gate.last_error = str(error)
@@ -324,7 +355,8 @@ class HandNode(Node):
         self._publisher.publish(msg)
         if self._samples.get_subscription_count():
             data = dict(stamp_ns=msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec,
-                        position=positions, sample=self._backend.sample if self.hardware else {})
+                        position=positions, sample=self._backend.sample if self.hardware else {},
+                        **({**self._backend.dynamics, **self._backend.sent} if self.hardware else {}))
             self._samples.publish(String(data=json.dumps(data)))
         if self._recovery is not None:
             self._recovery.step(positions, time.monotonic())

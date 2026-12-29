@@ -12,6 +12,7 @@
     current_coeff: 0.6
     interpolation: true
     publish_rate_hz: 100.0
+    input_rate_hz: 30.0  # sender rate; targets are interpolated to 500 Hz. 0 writes them directly
     command_timeout_sec: 0.0
     sdk_discovery_timeout_sec: 10.0
 /sharpa/right_hand/hand_node:
@@ -26,5 +27,6 @@
     current_coeff: 0.6
     interpolation: true
     publish_rate_hz: 100.0
+    input_rate_hz: 30.0  # sender rate; targets are interpolated to 500 Hz. 0 writes them directly
     command_timeout_sec: 0.0
     sdk_discovery_timeout_sec: 10.0

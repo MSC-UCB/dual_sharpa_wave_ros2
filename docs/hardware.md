@@ -10,8 +10,10 @@ only for the hardware driver or the standalone settings reader.
 | --- | --- |
 | `backend:=mock` | Default, no SDK. Uses [mock YAML](../config/dual_sharpa_wave.yaml) |
 | `backend:=sharpa_sdk` | Writable by default. Selects [MIT](../config/dual_sharpa_mit.yaml) unless overridden |
-| `control_mode:=position` | Selects [Position](../config/dual_sharpa_hardware.yaml) with SDK interpolation |
+| `control_mode:=position` | Selects [Position](../config/dual_sharpa_hardware.yaml) |
+| `input_rate_hz:=30` | Rate of the command sender. Hardware configurations default to 30. See [interpolation](#target-interpolation). `0` writes each command directly |
 | `config_file:=/absolute/path.yaml` | Uses the specified file. Explicit mode, rate and ratio overrides take precedence. Keep interpolation disabled for MIT |
+| `mit_feedforward:=true` | Accepts velocity and torque feedforward in MIT. Off by default. See [command rules](#command-rules) |
 | `read_only:=true` | Suppresses motion subscription, mode, source, gains and coefficient writes. Set explicitly at launch |
 | `hands:=left`, `right`, `both` | Dual launch selection. Single launch maps `prefix:=left_` or `right_` onto the same path |
 | `use_rviz:=true` | Starts a model preview for the selected hands |
@@ -34,7 +36,7 @@ use reliable, volatile delivery with depth 1.
 | `joint_states` | `sensor_msgs/msg/JointState` | Raw positions from one SDK `get_states()` snapshot in canonical order, stamped by ROS after the read |
 | `driver_status` | `std_msgs/msg/String` | JSON heartbeat at 10 Hz in all modes. Includes session, state, reason, settings, counters and latest error. Hardware adds device, gains and sample metadata |
 | `command_event` | `std_msgs/msg/String` | JSON per ordinary command when subscribed. Includes request stamp, requested values when valid, submitted values on success, completion times and error |
-| `joint_sample` | `std_msgs/msg/String` | JSON per feedback publication when subscribed. Includes all positions and available SDK sequence, device and host timestamps, read duration and packet counts |
+| `joint_sample` | `std_msgs/msg/String` | JSON per feedback publication when subscribed. Includes all positions, SDK-reported velocity and torque when available (uncalibrated), SDK sequence, device and host timestamps, read duration and packet counts |
 | `control_state` | `std_msgs/msg/String` | Existing transient-local MIT limit state |
 | `recover_default` | `dual_sharpa_wave/action/RecoverDefault` | Driver-owned MIT default pose, using `recovery_heartbeat`. See [recovery](default_pose.md) |
 | `mit_gains` | `dual_sharpa_wave/srv/MitGains` | Read, apply, cancel or query MIT gains in canonical order |
@@ -48,14 +50,21 @@ detected refusal or lost acknowledgement. There is no two-device transaction.
 ## Command rules
 
 - Send 22 finite positions with canonical names or omit all names for canonical
-  order. MIT requires empty velocity and effort. The SDK path sends zero desired
-  velocity and feedforward torque for MIT.
+  order. By default MIT requires empty velocity and effort, and the driver sends
+  zero desired velocity and feedforward torque.
+- `mit_feedforward:=true` accepts `velocity` in rad/s and `effort` in Nm for MIT.
+  Each is empty or has 22 values in the same order as the positions. Velocities
+  above the URDF limit or torques above `mit_max_torque_ff` (default 0.1 Nm per
+  joint) reject the whole command. The first command after takeover is sent
+  without feedforward. The driver clears it when the stream goes idle and before
+  a normal stop. A killed process or lost network can leave the last bounded
+  feedforward active.
 - **Both hardware modes reject a whole ordinary command outside URDF limits.**
   Numerical noise within 1e-7 rad snaps to the boundary. Measured feedback
   remains raw. First MIT acquisition uses the measured pose clipped to the
   model after checking the request is within 0.1 rad. The dedicated inward
   recovery has its own rules.
-- The provisional `max_step_rad` of 0.1 caps each axis. Its remaining allowance
+- With `input_rate_hz:=0`, the provisional `max_step_rad` of 0.1 caps each axis. Its remaining allowance
   refills at the URDF velocity up to that cap. Rejected commands never earn
   ownership or reset the idle timer. These limits apply to targets and cannot
   guarantee physical velocity or contact safety.
@@ -75,6 +84,28 @@ detected refusal or lost acknowledgement. There is no two-device transaction.
   packet counter past that interval, a regressing sequence or an SDK read/write
   failure faults the session. A 16-bit wrap is accepted. Investigate the cause
   before restarting. Raw angle equality alone never detects a freeze.
+
+## Target interpolation
+
+With `input_rate_hz` above 0, a thread sends linearly interpolated targets at
+`stream_rate_hz` (500). The device reports states at the same rate.
+
+- A target is reached one input period plus `stream_allowance_sec` (5 ms) after
+  its header stamp, about 38 ms at 30 Hz. Stamping removes transport jitter
+  from the path. A faster sender keeps this delay. A slower one makes the hand
+  stop at every target, so set the sender's actual rate.
+- A late or missing target holds the last one. The path never extrapolates.
+- MIT also receives the slope as target velocity. Commands must leave `velocity`
+  empty. Position uses positions only, without the SDK's own interpolation. The
+  `interpolation` setting applies only with `input_rate_hz:=0`.
+- Each joint moves at most `max_target_speed` (5 rad/s, or the URDF limit if lower).
+  A target more than `max_target_jump_rad` (0.5) from the previous one is rejected.
+  These replace `max_step_rad`. The first target must be within 0.1 rad of the
+  measured pose in both modes.
+- `joint_sample` adds the target sent last as `command`, `command_velocity` and
+  `command_torque`. `driver_status` reports loop timing under `stream`.
+- [interpolator.py](../src/dual_sharpa_wave/driver/interpolator.py) needs no ROS or
+  SDK, so a simulation can apply the same path.
 
 ## Gains and troubleshooting
 

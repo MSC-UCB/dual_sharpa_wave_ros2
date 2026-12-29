@@ -255,3 +255,101 @@ def test_read_only_mit_does_not_read_gains_or_configure(fake_sdk):
             hand.set_joint_positions([0.0] * 22)
     finally:
         hand.stop()
+
+
+@pytest.fixture
+def ff_hand(fake_sdk):
+    fake_sdk.degrees = [0.0] * 22
+    hand = module.SharpaSdkHand(
+        'LEFT-SERIAL', 0.3, 0.6, False, sdk_factory=lambda: fake_sdk,
+        clock=fake_sdk.clock, sleep=fake_sdk.sleep, control_mode='mit',
+        mit_feedforward=True, mit_max_torque_ff=.1)
+    hand.start()
+    yield hand
+    hand.stop()
+
+
+def mit_writes(sdk):
+    return [c for c in sdk.calls if c[0] == 'mit_write']
+
+
+def test_feedforward_is_rejected_by_default(mit_hand, fake_sdk):
+    mit_hand.start()
+    with pytest.raises(ValueError, match='disabled'):
+        mit_hand.set_joint_positions([0.0] * 22, torques=[0.0] * 22)
+    assert not mit_writes(fake_sdk)
+
+
+def test_feedforward_skips_takeover_then_follows_joint_mapping(ff_hand, fake_sdk, monkeypatch):
+    monkeypatch.setattr(module, 'SDK_TO_URDF_INDEX', tuple(reversed(range(22))))
+    velocities, torques = [i / 100 for i in range(22)], [i / 1000 for i in range(22)]
+    ff_hand.set_joint_positions([0.0] * 22, velocities=velocities, torques=torques)
+    assert mit_writes(fake_sdk)[-1][2:] == ([0.0] * 22, [0.0] * 22)
+    fake_sdk.now += .01
+    ff_hand.set_joint_positions([0.01] * 22, velocities=velocities, torques=torques)
+    assert mit_writes(fake_sdk)[-1][2:] == (velocities[::-1], torques[::-1])
+
+
+@pytest.mark.parametrize('excess', [
+    dict(torques=[0.0] * 21 + [.11]), dict(torques=[0.0] * 21 + [-.11]),
+    dict(velocities=[1000.0] + [0.0] * 21), dict(torques=[float('nan')] * 22), dict(torques=[0.0] * 21),
+])
+def test_feedforward_beyond_limits_rejects_whole_command(ff_hand, fake_sdk, excess):
+    ff_hand.set_joint_positions([0.0] * 22)
+    fake_sdk.now += .01
+    with pytest.raises(ValueError):
+        ff_hand.set_joint_positions([0.01] * 22, **excess)
+    assert len(mit_writes(fake_sdk)) == 1
+    assert ff_hand.available
+
+
+@pytest.mark.parametrize('end', ['on_command_timeout', 'stop'])
+def test_feedforward_is_cleared_once_when_commands_end(ff_hand, fake_sdk, end):
+    ff_hand.set_joint_positions([0.0] * 22)
+    fake_sdk.now += .01
+    ff_hand.set_joint_positions([0.01] * 22, torques=[.05] * 22)
+    getattr(ff_hand, end)()
+    getattr(ff_hand, end)()
+    assert len(mit_writes(fake_sdk)) == 3
+    assert mit_writes(fake_sdk)[-1][1:] == ([0.01] * 22, [0.0] * 22, [0.0] * 22)
+    if end == 'stop':
+        operations = [c[0] for c in fake_sdk.calls]
+        assert operations.index('stop') > max(i for i, c in enumerate(operations) if c == 'mit_write')
+
+
+def test_failed_feedforward_write_faults_and_still_stops(ff_hand, fake_sdk):
+    ff_hand.set_joint_positions([0.0] * 22)
+    fake_sdk.now += .01
+    fake_sdk.fail = 'mit_write'
+    with pytest.raises(BackendError):
+        ff_hand.set_joint_positions([0.01] * 22, torques=[.05] * 22)
+    assert ff_hand.faulted
+    assert ('stop',) in fake_sdk.calls and ('disconnect', 'LEFT-SERIAL') in fake_sdk.calls
+
+
+def test_waveform_feedforward_follows_target_direction():
+    from types import SimpleNamespace
+    from dual_sharpa_wave.motion.wave_control import feedforward
+    opts = SimpleNamespace(velocity_ff=True, friction_ff=.04, friction_speed=.02)
+    now, before = [0.0] * 22, [0.0] * 22
+    now[5], before[7] = .01, .01
+    velocities, torques = feedforward({'left': now}, {'left': before}, .01, opts)
+    assert velocities['left'][5] == pytest.approx(1.0) and velocities['left'][7] == pytest.approx(-1.0)
+    assert torques['left'][5] == pytest.approx(.04) and torques['left'][7] == pytest.approx(-.04)
+    assert torques['left'][0] == 0.0
+    assert feedforward({'left': now}, {'left': before}, 0.0, opts)[1]['left'] == [0.0] * 22
+
+
+def test_reported_dynamics_use_canonical_order_and_stay_optional(mit_hand, fake_sdk, monkeypatch):
+    mit_hand.start()
+    assert mit_hand.dynamics == {}
+    monkeypatch.setattr(module, 'URDF_TO_SDK_INDEX', tuple(reversed(range(22))))
+    states = fake_sdk.get_states
+
+    def with_torque():
+        state = states()
+        state.torques, state.velocities = [float(i) for i in range(22)], [float('nan')] * 22
+        return state
+    monkeypatch.setattr(fake_sdk, 'get_states', with_torque)
+    mit_hand.get_joint_positions()
+    assert mit_hand.dynamics == {'torque': [float(i) for i in reversed(range(22))]}

@@ -23,6 +23,11 @@ hold is 0.25 s continuously within 0.02 rad on all axes, with a 10 s timeout.
 Sines ramp in and out and require space in both directions. A step deliberately
 changes the reference abruptly and must fit the hardware step budget.
 
+With a driver started with `mit_feedforward:=true`, `--velocity-ff` adds the
+target velocity. `--friction-ff 0.04` adds a constant torque in Nm along the
+target velocity, smoothed near zero by `--friction-speed` (rad/s). Keep it below
+the measured friction. Neither works with a step profile.
+
 **These older entry points send immediately.** They default to both hands.
 The following examples are for mock testing from the workspace root.
 

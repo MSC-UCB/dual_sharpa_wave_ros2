@@ -5,9 +5,11 @@ See docs/hardware.md for source evidence and unverified device behavior.
 """
 
 from collections.abc import Sequence
+import functools
 import importlib
 import math
 from pathlib import Path
+import threading
 import time
 
 from dual_sharpa_wave.driver.backend import BackendError, HandInterface
@@ -16,8 +18,19 @@ from dual_sharpa_wave.joints import (
     JOINT_COUNT, bounded_joint_positions, joint_names, load_limits, positive, validate_positions,
 )
 from .gate import CommandGate, SampleTracker
+from .interpolator import LinearInterpolator
 from .sdk_config import connect_options, sdk_metadata, verify_tactile
 from .mit_settings import canonical_gains, gains_match, read_mit_settings, write_verified_gains
+from .stream_loop import StreamLoop
+
+
+def locked(method):
+    """The stream thread and ROS callbacks share one SDK connection."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return call
 
 
 def load_sdk():
@@ -39,7 +52,10 @@ class SharpaSdkHand(HandInterface):
                  command_timeout_sec=0.5, joint_limits=None,
                  joint_limit_tolerance_deg=5.0, recovery_worsening_deg=0.5,
                  recovery_worsening_sec=0.2, mit_kp_ratio=None, mit_kd_ratio=None,
-                 max_step_rad=.1, feedback_timeout_sec=.1, tactile_cuda_180=False):
+                 max_step_rad=.1, feedback_timeout_sec=.1, tactile_cuda_180=False,
+                 mit_feedforward=False, mit_max_torque_ff=.1,
+                 input_rate_hz=0.0, stream_rate_hz=500.0, max_target_speed=5.0,
+                 max_target_jump_rad=.5):
         if not isinstance(serial_number, str) or not serial_number.strip():
             raise ValueError('sharpa_sdk requires an explicit nonempty serial_number')
         for name, value in (('speed_coeff', speed_coeff), ('current_coeff', current_coeff)):
@@ -67,9 +83,16 @@ class SharpaSdkHand(HandInterface):
         self.feedback_timeout = positive(feedback_timeout_sec, 'feedback_timeout_sec')
         self.device = {}
         self.sample = {}
+        self.dynamics = {}
         self.gains_known = True
         self._mit_start_tolerance = mit_start_tolerance_rad
         self._command_timeout = command_timeout_sec
+        self.feedforward = mit_feedforward
+        self._max_torque_ff = positive(mit_max_torque_ff, 'mit_max_torque_ff')
+        if mit_feedforward and control_mode != 'mit':
+            raise ValueError('mit_feedforward requires control_mode=mit')
+        # Last target submitted with nonzero feedforward. The device holds it until cleared.
+        self._feedforward_target = None
         self.mit_limits = None
         if control_mode == 'mit' and not read_only:
             if interpolation:
@@ -87,6 +110,17 @@ class SharpaSdkHand(HandInterface):
         self.discovery_timeout_sec = discovery_timeout_sec
         self._sdk_factory = sdk_factory or load_sdk
         self._clock, self._sleep = clock, sleep
+        self._lock = threading.RLock()
+        # input_rate_hz=0 writes each command directly. Otherwise a thread sends
+        # interpolated targets and the SDK's own interpolation stays off.
+        self.streaming = positive(input_rate_hz, 'input_rate_hz', allow_zero=True) > 0
+        self._stream_rate = positive(stream_rate_hz, 'stream_rate_hz')
+        self._max_jump = positive(max_target_jump_rad, 'max_target_jump_rad')
+        top = positive(max_target_speed, 'max_target_speed')
+        self._path = LinearInterpolator([min(top, speed) for speed in self.speeds])
+        self._loop = None
+        self.sent = {}
+        self._streaming_now = False
         self._manager = self._hand = None
         self._connection_attempted = False
         self._started = False
@@ -192,6 +226,9 @@ class SharpaSdkHand(HandInterface):
             self._started = True
             # Check that real feedback is readable, without issuing a motion command.
             self.get_joint_positions()
+            if self.streaming and not self.read_only:
+                self._loop = StreamLoop(self._stream_tick, self._stream_rate)
+                self._loop.start()
         except Exception as error:
             self._faulted = True
             try:
@@ -214,13 +251,40 @@ class SharpaSdkHand(HandInterface):
     def faulted(self):
         return self._faulted
 
-    def set_joint_positions(self, positions: Sequence[float], *, deadline=None) -> list[float]:
+    def _checked_feedforward(self, velocities, torques):
+        """Reject the whole command on any excess. Never clip a feedforward silently."""
+        if velocities is None and torques is None:
+            return None, None
+        if not self.feedforward:
+            raise ValueError('Velocity and torque feedforward are disabled. Set mit_feedforward')
+        result = []
+        for label, values, caps in (('velocity', velocities, self.speeds),
+                                    ('torque', torques, [self._max_torque_ff] * JOINT_COUNT)):
+            values = [0.0] * JOINT_COUNT if values is None else validate_positions(values)
+            for name, value, cap in zip(self.names, values, caps):
+                if abs(value) > cap:
+                    raise ValueError(f'{name}: feedforward {label} {value:.4f} exceeds {cap:.4f}')
+            result.append(values)
+        return tuple(result)
+
+    def _clear_feedforward(self):
+        """Hold the last target without feedforward. Does nothing if none was submitted."""
+        target, self._feedforward_target = self._feedforward_target, None
+        if target is not None and self._hand is not None:
+            self._status('clear feedforward', self._hand.set_mit_control(
+                [target[index] for index in SDK_TO_URDF_INDEX],
+                [0.0] * JOINT_COUNT, [0.0] * JOINT_COUNT))
+
+    @locked
+    def set_joint_positions(self, positions: Sequence[float], *, deadline=None,
+                            velocities=None, torques=None) -> list[float]:
         if self.read_only:
             raise BackendError('Read-only session rejects all motion commands')
         self._require_started(command=True)
         if not self.gains_known:
             raise BackendError('Gain readback unknown. Read device gains before motion.')
         canonical = validate_positions(positions)
+        velocities, torques = self._checked_feedforward(velocities, torques)
         current = self.get_joint_positions()
         guard = self.mit_limits
         if guard and guard.state != 'normal':
@@ -236,11 +300,12 @@ class SharpaSdkHand(HandInterface):
             if max(abs(q - p) for q, p in zip(target, actual)) > self._mit_start_tolerance:
                 raise ValueError('MIT takeover target too far from feedback; load current pose first')
             target = actual
+            velocities = torques = None  # Takeover holds the measured pose.
         credit = self.gate.check_step(target, current, now, self.speeds, self.names)
         if deadline is not None and time.monotonic() > deadline:
             raise ValueError('Command expired during SDK read')
         if guard:
-            self._write_mit(target)
+            self._write_mit(target, velocities, torques)
         else:
             try:
                 sdk_positions = [target[i] for i in SDK_TO_URDF_INDEX]
@@ -252,10 +317,97 @@ class SharpaSdkHand(HandInterface):
         self.gate.last_at = self._clock()
         return target
 
-    def _write_mit(self, command):
+    @locked
+    def submit_target(self, positions, *, due, torques=None, deadline=None):
+        """Queue a target that the stream reaches at the monotonic time due."""
+        if self.read_only:
+            raise BackendError('Read-only session rejects all motion commands')
+        if not self.streaming:
+            raise BackendError('submit_target requires input_rate_hz')
+        self._require_started(command=True)
+        if not self.gains_known:
+            raise BackendError('Gain readback unknown. Read device gains before motion.')
+        _, torques = self._checked_feedforward(None, torques)
+        target = bounded_joint_positions(positions, self.limits, self.names)
+        current = self.get_joint_positions()
+        guard = self.mit_limits
+        if guard and guard.state != 'normal':
+            raise ValueError(f'MIT {guard.state}: {guard.reason}. Use default-pose recovery')
+        now = self._clock()
+        if self.gate.last_at is not None and now - self.gate.last_at > (self._command_timeout or .5):
+            if self._command_timeout > 0:
+                self.on_command_timeout()
+            self.gate.release()
+        takeover = self.gate.previous is None
+        if takeover:
+            # Leave from the measured pose, clipped to the model limits.
+            origin = [min(hi, max(lo, q)) for q, (lo, hi) in zip(current, self.limits)]
+            reach = self._mit_start_tolerance
+            message = 'takeover target too far from feedback; load current pose first'
+        else:
+            origin, reach = self.gate.previous, self._max_jump
+            message = 'target jump exceeds max_target_jump_rad'
+        for name, a, b in zip(self.names, target, origin):
+            if abs(a - b) > reach:
+                raise ValueError(f'{name}: {message} ({abs(a - b):.3f} rad)')
+        if deadline is not None and time.monotonic() > deadline:
+            raise ValueError('Command expired during SDK read')
+        zeros = [0.0] * JOINT_COUNT
+        if takeover:
+            self._path.reset(origin, zeros, now)
+        self._path.add(target, torques or zeros, due, now)
+        self.gate.previous = target
+        self.gate.last_at = now
+        self._streaming_now = True
+        if self._loop is not None:
+            self._loop.wake()
+        return target
+
+    @locked
+    def _stream_tick(self):
+        """One write. Returns False when there is nothing left to send."""
+        if not self.available or not self._path.active or not self._streaming_now:
+            return False
+        try:
+            self.get_joint_positions()
+            if self.mit_limits and self.mit_limits.state != 'normal':
+                self.halt_stream()
+                return False
+            position, velocity, torque, done = self._path.step(self._clock())
+            if self.control_mode == 'mit':
+                self._write_mit(position, velocity, torque)
+            else:
+                velocity = torque = None
+                try:
+                    self._status('set_joint_position', self._hand.set_joint_position(
+                        [position[index] for index in SDK_TO_URDF_INDEX], False))
+                except Exception as error:
+                    self._trip(error)
+        except BackendError:
+            return False  # Already latched as a fault. The node reports it.
+        self.sent = dict(command=position, command_velocity=velocity, command_torque=torque)
+        # The device holds the last target, so stop writing once the path has ended.
+        self._streaming_now = not done
+        return not done
+
+    @locked
+    def halt_stream(self):
+        """Stop sending. The device keeps the last target without feedforward."""
+        self._path.halt()
+        self._streaming_now = False
+        self._clear_feedforward()
+
+    def stream_stats(self):
+        return self._loop.stats() if self._loop is not None else None
+
+    def _write_mit(self, command, velocities=None, torques=None):
+        velocities, torques = velocities or [0.0] * JOINT_COUNT, torques or [0.0] * JOINT_COUNT
+        # Set before writing: a failed call may still have reached the device.
+        self._feedforward_target = list(command) if any(velocities) or any(torques) else None
         try:
             self._status('set_mit_control', self._hand.set_mit_control(
-                [command[index] for index in SDK_TO_URDF_INDEX], [0.0] * JOINT_COUNT, [0.0] * JOINT_COUNT))
+                *([values[index] for index in SDK_TO_URDF_INDEX]
+                  for values in (command, velocities, torques))))
         except Exception as error:
             self._trip(error)
 
@@ -268,6 +420,7 @@ class SharpaSdkHand(HandInterface):
         if self.mit_settings['torque_source'] != 0:
             raise BackendError('Gain adjustment currently supports current-based MIT only')
 
+    @locked
     def read_mit_gains(self):
         self._require_started()
         self.gains_known = False
@@ -278,10 +431,12 @@ class SharpaSdkHand(HandInterface):
         self.gains_known = True
         return result
 
+    @locked
     def write_mit_gains(self, kp, kd):
         from dual_sharpa_wave.mit_gains import gains
         kp, kd = gains(kp), gains(kd)
         self.require_gain_write()
+        self.halt_stream()
         self.gains_known = False
         result = self._write_gain_parameters(kp, kd)
         self.gains_known = True
@@ -292,28 +447,33 @@ class SharpaSdkHand(HandInterface):
         self.mit_settings.update(result)
         return canonical_gains(result, URDF_TO_SDK_INDEX)
 
+    @locked
     def begin_recovery(self):
         self._require_started(command=True)
         if not self.gains_known:
             raise BackendError('Gain verification required')
         if self.mit_limits is None:
             raise BackendError('Recovery requires writable MIT mode')
+        self.halt_stream()
         current = self.get_joint_positions()
         self.mit_limits.begin(current)
         self.gate.release()
         return current
 
+    @locked
     def set_recovery_positions(self, positions):
         self._require_started(command=True)
         self.get_joint_positions()
         self._write_mit(self.mit_limits.recovery_target(positions))
 
+    @locked
     def cancel_recovery(self, reason):
         if self.mit_limits is not None and self.mit_limits.state == 'recovering':
             current = self.get_joint_positions()
             self.mit_limits.cancel(current, self._clock())
         self.gate.release()
 
+    @locked
     def finish_recovery(self, tolerance_rad=math.radians(2.0)):
         self._require_started(command=True)
         current = self.get_joint_positions()
@@ -322,9 +482,11 @@ class SharpaSdkHand(HandInterface):
         self.mit_limits.finish(current)
         self.gate.release()
 
+    @locked
     def fail_recovery(self, reason):
         self._trip(BackendError(reason))
 
+    @locked
     def get_joint_positions(self):
         self._require_started()
         try:
@@ -341,6 +503,12 @@ class SharpaSdkHand(HandInterface):
                                host_us=state.host_recv_time_us, read_ns=elapsed,
                                new_samples=self.tracker.samples, duplicates=self.tracker.duplicates,
                                advance=self.tracker.advance)
+            # Reported by the SDK, uncalibrated. Never used for control.
+            self.dynamics = {}
+            for key, field in (('velocity', 'velocities'), ('torque', 'torques')):
+                raw = getattr(state, field, None)
+                if raw is not None and len(raw) == JOINT_COUNT and all(map(math.isfinite, raw)):
+                    self.dynamics[key] = [float(raw[index]) for index in URDF_TO_SDK_INDEX]
             if self.mit_limits is not None:
                 self.mit_limits.observe(positions, self._clock())
             return positions
@@ -358,10 +526,16 @@ class SharpaSdkHand(HandInterface):
             raise BackendError(f'{error}; cleanup failed: {cleanup}') from error
         raise BackendError(str(error)) from error
 
+    @locked
     def on_command_timeout(self):
         if self.control_mode == 'mit':
             self._require_started()
-            # Normal publisher idle: keep feedback/session alive, issue no target.
+            # Normal publisher idle: keep feedback/session alive, issue no new target.
+            # The device would otherwise keep applying the last feedforward.
+            try:
+                self.halt_stream()
+            except Exception as error:
+                self._trip(error)
             # Do not clear hardware faults or change gains/mode/motor enable.
             self.cancel_recovery('Command stream idle; recovery canceled')
             return
@@ -371,16 +545,27 @@ class SharpaSdkHand(HandInterface):
     def take_tactile_frames(self):
         return self._tactile.drain() if self._tactile is not None else ([], None)
 
+    @locked
     def stop(self):
+        if self._loop is not None:
+            self._loop.close()
+            self._loop = None
+        self._path.halt()
+        self._streaming_now = False
         if self._tactile is not None:
             self._tactile.close()
         hand, manager = self._hand, self._manager
         attempted = self._connection_attempted
-        self._hand = self._manager = None
+        self._manager = None
         self._connection_attempted = self._started = False
         self.gate.release()
         errors = []
         if hand is not None:
+            try:
+                self._clear_feedforward()
+            except Exception as error:
+                errors.append(str(error))
+            self._hand = None
             try:
                 self._bool('stop', hand.stop())
             except Exception as error:

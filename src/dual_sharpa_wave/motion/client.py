@@ -100,7 +100,7 @@ class CommandClient(Node):
             if detail:
                 raise RuntimeError(f'{side}: {detail}')
 
-    def send(self, targets):
+    def send(self, targets, velocities=None, torques=None):
         self.require_ready(targets)
         # Validate both sides before publishing either one.
         checked = {s: (validate_positions(q) if self.limits is None
@@ -111,6 +111,11 @@ class CommandClient(Node):
             msg.header.stamp = stamp
             msg.name = list(joint_names(side))
             msg.position = positions
+            # Optional feedforward. The driver rejects it unless mit_feedforward is set.
+            if velocities is not None:
+                msg.velocity = validate_positions(velocities[side])
+            if torques is not None:
+                msg.effort = validate_positions(torques[side])
             self.command_publishers[side].publish(msg)
             self.sent_stamp[side] = stamp.sec * 10**9 + stamp.nanosec
         return stamp.sec * 10**9 + stamp.nanosec
